@@ -2,8 +2,9 @@
 /* ═══════════════════════════════════════════════════════════
    SIGNTRACKER.JS — Seguimiento y selección de mejor imagen
    Durante la grabación de vídeo, agrupa las detecciones que
-   corresponden a la MISMA señal física (por proximidad espacial
-   y clase) y conserva solo el MEJOR fotograma de cada una.
+   corresponden a la MISMA señal física (IoU / distancia respecto a
+   la posición predicha del track, solo con tracks vistos hace menos
+   de TRACK_TTL) y conserva solo el MEJOR fotograma de cada una.
 
    "Mejor" = mayor puntuación de calidad, que combina:
      - Tamaño de la caja (señal más cercana = más píxeles = mejor)
@@ -15,13 +16,19 @@
    calificar cada señal sobre su imagen óptima, no el último frame.
    ═══════════════════════════════════════════════════════════ */
 const SignTracker = (() => {
-  // Cada track: { id, classId, label, color, bestCrop, bestScore,
-  //               bestBbox, bestFullFrame, lastSeen, centroid, count }
+  // Cada track: { id, classId, label, color, bestCrop, bestScore, bestBboxFull,
+  //               sourceW, sourceH, hist, lastSeen, firstSeen, count, ... }
   let _tracks = [];
   let _nextId = 1;
 
-  const MATCH_DISTANCE = 0.18; // distancia relativa máx para considerar misma señal
-  const TRACK_TTL = 2500;      // ms sin ver una señal antes de cerrarla (en vídeo)
+  const TRACK_TTL = 1500;     // ms: solo los tracks vistos hace menos de esto reciben detecciones
+  const IOU_MIN = 0.1;        // IoU mínimo caja predicha vs detección
+  const DIST_MAX = 0.12;      // alternativa: distancia de centros normalizada máxima
+  const HIST_N = 4;           // apariciones recientes para estimar la velocidad
+  const MAX_CROP_SIDE = 384;  // lado mayor máximo del recorte guardado (px)
+  const CROP_MARGIN = 0.15;   // margen por cada lado respecto al bbox
+
+  let _minHits = 3;           // apariciones mínimas para que salga en getBestSigns
 
   // OPTIMIZACIÓN: canvas de nitidez reutilizable (singleton, se usa y descarta)
   let _sharpCanvas = null;
@@ -32,77 +39,137 @@ const SignTracker = (() => {
     _nextId = 1;
   }
 
-  // Procesa las detecciones de un frame.
-  // detections: [{bbox:[x,y,w,h], score, classId, label, color, crop}]
-  // fullFrameCanvas: el frame completo (para extraer recorte de calidad)
-  // frameW, frameH: dimensiones del frame
   // Tamaño mínimo relativo: señales más pequeñas que esto (lejanas) se ignoran.
   // Una señal que ocupa menos del 1.2% del ancho del frame está demasiado lejos
   // para evaluarla con calidad. Ajustable.
   let _minSizeRatio = 0.012;
   function setMinSize(ratio) { _minSizeRatio = ratio; }
+  function setMinHits(n) { _minHits = Math.max(1, Math.round(n) || 1); }
 
-  function update(detections, fullFrameCanvas, frameW, frameH) {
-    const now = Date.now();
+  // IoU de dos cajas [x,y,w,h]
+  function _iou(a, b) {
+    const ix = Math.max(0, Math.min(a[0]+a[2], b[0]+b[2]) - Math.max(a[0], b[0]));
+    const iy = Math.max(0, Math.min(a[1]+a[3], b[1]+b[3]) - Math.max(a[1], b[1]));
+    const i = ix * iy;
+    const u = a[2]*a[3] + b[2]*b[3] - i;
+    return u > 0 ? i / u : 0;
+  }
 
+  // Caja predicha (normalizada) del track en el instante now: última posición
+  // + velocidad media de las últimas apariciones.
+  function _predict(t, now) {
+    const h = t.hist;
+    const last = h[h.length - 1];
+    let vx = 0, vy = 0;
+    if (h.length >= 2) {
+      const first = h[0];
+      const dt = last.t - first.t;
+      if (dt > 0) { vx = (last.cx - first.cx) / dt; vy = (last.cy - first.cy) / dt; }
+    }
+    const dtp = Math.max(0, Math.min(now - last.t, TRACK_TTL));
+    const cx = last.cx + vx * dtp, cy = last.cy + vy * dtp;
+    return { box: [cx - last.w/2, cy - last.h/2, last.w, last.h], cx, cy };
+  }
+
+  // Procesa las detecciones de un frame.
+  // detections: [{bbox:[x,y,w,h] (en coords del canvas reducido), score, classId, ...}]
+  // frameCanvas: canvas reducido de análisis (aW×aH), sobre el que se mide la calidad
+  // fullCanvas: frame a resolución completa, de donde se extrae el recorte (opcional)
+  // now: instante en ms (opcional; por defecto Date.now(), para poder simular en pruebas)
+  function update(detections, frameCanvas, frameW, frameH, fullCanvas, now) {
+    if (now === undefined || now === null) now = Date.now();
+    const full = fullCanvas || frameCanvas;
+    const fullW = (full && full.width)  || frameW;
+    const fullH = (full && full.height) || frameH;
+    const kx = fullW / frameW, ky = fullH / frameH;
+
+    // Preparar detecciones válidas (filtro de tamaño: descartar señales lejanas)
+    const dets = [];
     for (const det of detections) {
       const [x, y, w, h] = det.bbox;
+      if (w / frameW < _minSizeRatio) continue;
+      dets.push({
+        det,
+        norm: [x/frameW, y/frameH, w/frameW, h/frameH],
+        cx: (x + w/2) / frameW, cy: (y + h/2) / frameH,
+      });
+    }
 
-      // FILTRO DE TAMAÑO: descartar señales demasiado pequeñas (lejanas).
-      // El ancho relativo de la señal respecto al frame.
-      const widthRatio = w / frameW;
-      if (widthRatio < _minSizeRatio) continue;
-
-      const cx = (x + w/2) / frameW;
-      const cy = (y + h/2) / frameH;
-
-      // Calcular calidad de esta detección
-      const quality = _computeQuality(det, fullFrameCanvas, frameW, frameH);
-
-      // Buscar un track existente que coincida (misma clase + cerca)
-      let match = null;
-      let bestDist = MATCH_DISTANCE;
-      for (const t of _tracks) {
-        if (t.classId !== det.classId) continue;
-        const d = Math.hypot(t.centroid[0] - cx, t.centroid[1] - cy);
-        if (d < bestDist) { bestDist = d; match = t; }
-      }
-
-      if (match) {
-        // Actualizar centroide (media móvil) y contador
-        match.centroid[0] = match.centroid[0] * 0.6 + cx * 0.4;
-        match.centroid[1] = match.centroid[1] * 0.6 + cy * 0.4;
-        match.lastSeen = now;
-        match.count++;
-        // ¿Es mejor fotograma que el guardado?
-        if (quality > match.bestScore) {
-          match.bestScore = quality;
-          match.bestBbox = det.bbox.slice();
-          match.bestCrop = _extractCrop(fullFrameCanvas, det.bbox);
-          match.confidence = det.score;
+    // Candidatos: tracks vivos (vistos hace menos de TRACK_TTL), misma clase
+    const live = _tracks.filter(t => (now - t.lastSeen) < TRACK_TTL);
+    const preds = new Map(live.map(t => [t, _predict(t, now)]));
+    const pairs = [];
+    for (let di = 0; di < dets.length; di++) {
+      const d = dets[di];
+      for (const t of live) {
+        if (t.classId !== d.det.classId) continue;   // undefined casa con undefined
+        const p = preds.get(t);
+        const iou = _iou(p.box, d.norm);
+        let score = -1;
+        if (iou >= IOU_MIN) {
+          score = iou;
+        } else {
+          const dist = Math.hypot(p.cx - d.cx, p.cy - d.cy);
+          if (dist < DIST_MAX) score = 0.1 * (1 - dist / DIST_MAX) * 0.999; // siempre < IOU_MIN
         }
+        if (score >= 0) pairs.push({ t, di, score });
+      }
+    }
+
+    // Asignación voraz por mejor coincidencia: una detección por track y frame
+    pairs.sort((a, b) => b.score - a.score);
+    const usedT = new Set(), usedD = new Set();
+    const assigned = new Map(); // di → track
+    for (const p of pairs) {
+      if (usedT.has(p.t) || usedD.has(p.di)) continue;
+      usedT.add(p.t); usedD.add(p.di);
+      assigned.set(p.di, p.t);
+    }
+
+    for (let di = 0; di < dets.length; di++) {
+      const { det, norm, cx, cy } = dets[di];
+      const quality = _computeQuality(det, frameCanvas, frameW, frameH);
+      const histEntry = { t: now, cx, cy, w: norm[2], h: norm[3] };
+      const bboxFull = [det.bbox[0]*kx, det.bbox[1]*ky, det.bbox[2]*kx, det.bbox[3]*ky];
+
+      let t = assigned.get(di);
+      if (t) {
+        t.hist.push(histEntry);
+        if (t.hist.length > HIST_N) t.hist.shift();
+        t.lastSeen = now;
+        t.count++;
+        // ¿Es mejor fotograma que el guardado?
+        if (quality > t.bestScore) _setBest(t, det, quality, bboxFull, full, fullW, fullH);
       } else {
-        // Nuevo track
-        _tracks.push({
+        t = {
           id: _nextId++,
           classId: det.classId,
           label: det.label,
           color: det.color,
           signType: det.signType,
           category: det.category,
-          centroid: [cx, cy],
-          bestScore: quality,
-          bestBbox: det.bbox.slice(),
-          bestCrop: _extractCrop(fullFrameCanvas, det.bbox),
-          confidence: det.score,
+          codigo: det.codigo, valor: det.valor, etiqueta: det.etiqueta,
+          modelLabel: det.modelLabel, revisar: det.revisar,
           isHorizontal: det.isHorizontal,
+          hist: [histEntry],
           lastSeen: now,
           firstSeen: now,
           count: 1,
           gps: det.gps || (window.Geo ? Geo.getPos() : null),
-        });
+        };
+        _setBest(t, det, quality, bboxFull, full, fullW, fullH);
+        _tracks.push(t);
       }
     }
+  }
+
+  function _setBest(t, det, quality, bboxFull, full, fullW, fullH) {
+    t.bestScore = quality;
+    t.bestBboxFull = bboxFull;
+    t.sourceW = fullW;
+    t.sourceH = fullH;
+    t.confidence = det.score;
+    t.bestCrop = _extractCrop(full, bboxFull, fullW, fullH);
   }
 
   // Puntuación de calidad de una detección [0..1+]
@@ -175,30 +242,38 @@ const SignTracker = (() => {
     }
   }
 
-  // Extrae un recorte de buena resolución (128×128) de la señal
-  function _extractCrop(frameCanvas, bbox) {
-    const [x, y, w, h] = bbox.map(Math.round);
+  // Extrae el recorte desde el frame a resolución completa: bbox con margen del 15 %
+  // por cada lado (recortado a los límites), conservando la proporción y con el
+  // lado mayor como máximo MAX_CROP_SIDE px (sin ampliar).
+  function _extractCrop(fullCanvas, bboxFull, fullW, fullH) {
+    const [x, y, w, h] = bboxFull;
+    const x0 = Math.max(0, Math.floor(x - w * CROP_MARGIN));
+    const y0 = Math.max(0, Math.floor(y - h * CROP_MARGIN));
+    const x1 = Math.min(fullW, Math.ceil(x + w * (1 + CROP_MARGIN)));
+    const y1 = Math.min(fullH, Math.ceil(y + h * (1 + CROP_MARGIN)));
+    const cw = Math.max(1, x1 - x0), ch = Math.max(1, y1 - y0);
+    const s = Math.min(1, MAX_CROP_SIDE / Math.max(cw, ch));
     const out = document.createElement('canvas');
-    out.width = 256; out.height = 256;
+    out.width = Math.max(1, Math.round(cw * s));
+    out.height = Math.max(1, Math.round(ch * s));
     try {
-      out.getContext('2d').drawImage(frameCanvas,
-        Math.max(0, x), Math.max(0, y),
-        Math.min(w, frameCanvas.width - x), Math.min(h, frameCanvas.height - y),
-        0, 0, 256, 256);
+      const ctx = out.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(fullCanvas, x0, y0, cw, ch, 0, 0, out.width, out.height);
     } catch {}
     return out;
   }
 
-  // Limpia tracks que llevan mucho sin verse (opcional, para vídeo largo)
-  function pruneStale() {
-    const now = Date.now();
-    // No eliminamos del todo, solo marcamos; mantener todos para evaluación final
+  // Devuelve los tracks vistos hace menos de TRACK_TTL. No elimina nada:
+  // los tracks cerrados se conservan para la evaluación final.
+  function pruneStale(now) {
+    if (now === undefined || now === null) now = Date.now();
     return _tracks.filter(t => (now - t.lastSeen) < TRACK_TTL);
   }
 
-  // Devuelve todas las señales detectadas con su mejor imagen,
-  // ordenadas por calidad. Filtra las vistas muy pocas veces (ruido).
-  function getBestSigns(minCount = 1) {
+  // Devuelve todas las señales detectadas con su mejor imagen, ordenadas por
+  // calidad. Filtra las vistas pocas veces (ruido): por defecto _minHits (3).
+  function getBestSigns(minCount = _minHits) {
     return _tracks
       .filter(t => t.count >= minCount)
       .sort((a, b) => b.bestScore - a.bestScore)
@@ -209,7 +284,11 @@ const SignTracker = (() => {
         label: t.label,
         classId: t.classId,
         color: t.color,
-        bbox: t.bestBbox,
+        codigo: t.codigo, valor: t.valor, etiqueta: t.etiqueta,
+        modelLabel: t.modelLabel, revisar: t.revisar,
+        bbox: t.bestBboxFull,          // coordenadas del frame completo
+        sourceW: t.sourceW,
+        sourceH: t.sourceH,
         crop: t.bestCrop,
         confidence: t.confidence,
         qualityScore: t.bestScore,
@@ -222,5 +301,5 @@ const SignTracker = (() => {
 
   function getActiveCount() { return _tracks.length; }
 
-  return { reset, update, pruneStale, getBestSigns, getActiveCount, setMinSize };
+  return { reset, update, pruneStale, getBestSigns, getActiveCount, setMinSize, setMinHits };
 })();

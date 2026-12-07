@@ -10,6 +10,7 @@ const Detector = (() => {
   let _running = false, _loopId = null;
   let _fps = 0, _fcount = 0, _fts = 0;
   let _offscreen = null;
+  let _fullCanvas = null; // frame a resolución completa (reutilizable) para los recortes
   let _useYolo = false;
   let _useFast = false;  // detector rápido de 1 clase disponible
   let _sweepMode = false;
@@ -81,6 +82,8 @@ const Detector = (() => {
       category: det.category,
       confidence: det.score,
       score: det.score,
+      codigo: det.codigo, valor: det.valor, etiqueta: det.etiqueta,
+      modelLabel: det.modelLabel, revisar: det.revisar,
       bbox: det.bbox,
       sourceW: canvas.width,
       sourceH: canvas.height,
@@ -145,6 +148,11 @@ const Detector = (() => {
             identified.category   = mapped.category;
             identified.color      = mapped.color;
             identified.label      = mapped.label;
+            identified.codigo     = mapped.codigo;
+            identified.valor      = mapped.valor;
+            identified.etiqueta   = mapped.etiqueta;
+            identified.modelLabel = mapped.modelLabel;
+            identified.revisar    = mapped.revisar;
             identified.confidence = raw[0].score;
             identified.pendingId  = false;
           }
@@ -165,7 +173,9 @@ const Detector = (() => {
     SignTracker.reset();
 
     if (!_offscreen) _offscreen = document.createElement('canvas');
+    if (!_fullCanvas) _fullCanvas = document.createElement('canvas');
     const offCtx = _offscreen.getContext('2d', { willReadFrequently: true });
+    const fullCtx = _fullCanvas.getContext('2d');
 
     // OPTIMIZACIÓN: resolución de análisis reducida en móvil.
     // No hace falta procesar el frame a resolución completa de la cámara;
@@ -188,21 +198,27 @@ const Detector = (() => {
         const t0 = performance.now();
         try {
           const vW = videoEl.videoWidth, vH = videoEl.videoHeight;
-          // Dibujar el frame a resolución reducida (mantiene aspect ratio)
+          // 1) Frame a resolución completa (de aquí salen los recortes de calidad)
+          if (_fullCanvas.width !== vW || _fullCanvas.height !== vH) {
+            _fullCanvas.width = vW; _fullCanvas.height = vH;
+          }
+          fullCtx.drawImage(videoEl, 0, 0, vW, vH);
+
+          // 2) Canvas reducido de análisis a partir del completo (mantiene aspect ratio)
           const scale = Math.min(ANALYSIS_W / vW, 1);
           const aW = Math.round(vW * scale);
           const aH = Math.round(vH * scale);
           if (_offscreen.width !== aW || _offscreen.height !== aH) {
             _offscreen.width = aW; _offscreen.height = aH;
           }
-          offCtx.drawImage(videoEl, 0, 0, vW, vH, 0, 0, aW, aH);
+          offCtx.drawImage(_fullCanvas, 0, 0, vW, vH, 0, 0, aW, aH);
 
           // En vídeo usamos el DETECTOR RÁPIDO (solo localiza, no clasifica)
           const dets = await detectFast(_offscreen);
 
           // Alimentar el tracker (que guarda el mejor recorte solo cuando mejora)
           if (dets.length > 0) {
-            SignTracker.update(dets, _offscreen, aW, aH);
+            SignTracker.update(dets, _offscreen, aW, aH, _fullCanvas);
           }
 
           onFrame(dets);
@@ -242,7 +258,7 @@ const Detector = (() => {
 
   // Devuelve las mejores señales capturadas durante el vídeo
   function getBestSigns() {
-    return SignTracker.getBestSigns(1);
+    return SignTracker.getBestSigns(); // mínimo de apariciones por defecto del tracker
   }
 
   function getFPS() { return _fps; }
