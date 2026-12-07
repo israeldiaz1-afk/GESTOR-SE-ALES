@@ -1,0 +1,206 @@
+'use strict';
+// Pruebas sin dependencias: node tests/run.js
+// Carga los scripts clásicos de js/ con fs + vm en un contexto con stubs mínimos.
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+const ROOT = path.join(__dirname, '..');
+
+// ── Stubs ──
+let imageDataCalls = [];
+function fakeCanvas() {
+  const c = { width: 300, height: 150 };
+  const ctx = {
+    imageSmoothingQuality: 'low',
+    drawImage() {},
+    getImageData(x, y, w, h) { imageDataCalls.push([w, h]); return { data: new Uint8ClampedArray(Math.max(0, w) * Math.max(0, h) * 4) }; },
+  };
+  c.getContext = () => ctx;
+  return c;
+}
+const Geo = { getPos: () => null };
+const sandbox = {
+  console,
+  document: { createElement: () => fakeCanvas() },
+  Logger: { info() {}, warn() {}, error() {} },
+  Geo,
+  navigator: {},
+};
+sandbox.window = sandbox;
+const ctx = vm.createContext(sandbox);
+
+function load(rel) {
+  vm.runInContext(fs.readFileSync(path.join(ROOT, rel), 'utf8'), ctx, { filename: rel });
+}
+const get = expr => vm.runInContext(expr, ctx);
+
+['js/catalog.js', 'js/config.js', 'js/detection/classMapper.js', 'js/detection/signTracker.js',
+ 'js/evaluation/parameters.js'].forEach(load);
+// Learning y DB se sustituyen por stubs mínimos para probar EvaluationEngine
+vm.runInContext('const Learning = { adjustAll:(t,v)=>v }; const DB = {};', ctx);
+load('js/evaluation/evaluationEngine.js');
+
+const SignTracker = get('SignTracker');
+const ClassMapper = get('ClassMapper');
+const EvaluationEngine = get('EvaluationEngine');
+const Catalog = get('Catalog');
+const SIGN_CATALOG = get('SIGN_CATALOG');
+
+let passed = 0, failed = 0;
+function test(name, fn) {
+  try { fn(); passed++; console.log('  ok   ' + name); }
+  catch (e) { failed++; console.log('  FAIL ' + name + '\n       ' + (e && e.message)); }
+}
+
+const AW = 480, AH = 270;
+const small = () => ({ width: AW, height: AH, getContext: fakeCanvas().getContext });
+const full = () => { const c = fakeCanvas(); c.width = 1920; c.height = 1080; return c; };
+// Detección con centro (cx,cy) y ancho wr normalizados (bbox en coords del canvas reducido)
+function det(cx, cy, wr, extra = {}) {
+  const w = wr * AW, h = w;
+  return Object.assign({ bbox: [cx * AW - w / 2, cy * AH - h / 2, w, h], score: 0.8, color: 'gray' }, extra);
+}
+function feed(dets, now) { SignTracker.update(dets, small(), AW, AH, full(), now); }
+
+console.log('SignTracker');
+test('dos señales distintas en la misma zona separadas 60 s → 2 tracks', () => {
+  SignTracker.reset(); SignTracker.setMinSize(0.012);
+  let t = 1000;
+  for (let i = 0; i < 4; i++, t += 100) feed([det(0.5, 0.5, 0.1)], t);
+  t += 60000;
+  for (let i = 0; i < 4; i++, t += 100) feed([det(0.5, 0.5, 0.1)], t);
+  assert.strictEqual(SignTracker.getActiveCount(), 2);
+  assert.strictEqual(SignTracker.getBestSigns().length, 2);
+});
+
+test('señal que cruza el encuadre de derecha a izquierda creciendo → 1 track con 10 apariciones', () => {
+  SignTracker.reset();
+  for (let i = 0; i < 10; i++) {
+    const cx = 0.9 - 0.8 * (i / 9);         // 0.9 → 0.1
+    const wr = 0.05 + 0.10 * (i / 9);       // creciendo
+    feed([det(cx, 0.5, wr)], 5000 + i * 100);
+  }
+  assert.strictEqual(SignTracker.getActiveCount(), 1);
+  const best = SignTracker.getBestSigns();
+  assert.strictEqual(best.length, 1);
+  assert.strictEqual(best[0].timesDetected, 10);
+});
+
+test('dos señales simultáneas en lados opuestos → 2 tracks', () => {
+  SignTracker.reset();
+  for (let i = 0; i < 5; i++) feed([det(0.15, 0.5, 0.08), det(0.85, 0.5, 0.08)], 100 + i * 100);
+  assert.strictEqual(SignTracker.getActiveCount(), 2);
+  assert.strictEqual(SignTracker.getBestSigns().length, 2);
+});
+
+test('una detección aislada (1 aparición) no sale en getBestSigns() por defecto', () => {
+  SignTracker.reset();
+  feed([det(0.5, 0.5, 0.1)], 100);
+  assert.strictEqual(SignTracker.getActiveCount(), 1);
+  assert.strictEqual(SignTracker.getBestSigns().length, 0);
+  assert.strictEqual(SignTracker.getBestSigns(1).length, 1);
+});
+
+test('setMinHits cambia el mínimo por defecto', () => {
+  SignTracker.reset();
+  feed([det(0.5, 0.5, 0.1)], 100);
+  SignTracker.setMinHits(1);
+  assert.strictEqual(SignTracker.getBestSigns().length, 1);
+  SignTracker.setMinHits(3);
+});
+
+test('classId distinto no se fusiona; undefined casa con undefined', () => {
+  SignTracker.reset();
+  for (let i = 0; i < 3; i++) feed([det(0.5, 0.5, 0.1, { classId: 1 }), det(0.5, 0.5, 0.1, { classId: 2 })], i * 100);
+  assert.strictEqual(SignTracker.getActiveCount(), 2);
+  SignTracker.reset();
+  for (let i = 0; i < 3; i++) feed([det(0.5, 0.5, 0.1)], i * 100);
+  assert.strictEqual(SignTracker.getActiveCount(), 1);
+});
+
+test('una detección por track y frame (dos detecciones solapadas → 2 tracks)', () => {
+  SignTracker.reset();
+  feed([det(0.5, 0.5, 0.1)], 0);
+  feed([det(0.5, 0.5, 0.1), det(0.52, 0.5, 0.1)], 100);
+  assert.strictEqual(SignTracker.getActiveCount(), 2);
+});
+
+test('bbox en coordenadas completas, sourceW/H y recorte con margen 15 % (máx. 384 px)', () => {
+  SignTracker.reset();
+  // bbox 40×40 en 480 px → 160×160 en 1920 px; con margen 208×208
+  const d = { bbox: [100, 100, 40, 40], score: 0.9 };
+  for (let i = 0; i < 3; i++) feed([d], i * 100);
+  const s = SignTracker.getBestSigns()[0];
+  assert.deepStrictEqual(Array.from(s.bbox), [400, 400, 160, 160]);
+  assert.strictEqual(s.sourceW, 1920);
+  assert.strictEqual(s.sourceH, 1080);
+  assert.strictEqual(s.crop.width, 208);
+  assert.strictEqual(s.crop.height, 208);
+  // bbox grande: lado mayor limitado a 384 conservando proporción
+  SignTracker.reset();
+  const big = { bbox: [100, 50, 200, 100], score: 0.9 };
+  for (let i = 0; i < 3; i++) feed([big], i * 100);
+  const c = SignTracker.getBestSigns()[0].crop;
+  assert.strictEqual(Math.max(c.width, c.height), 384);
+  assert.ok(Math.abs(c.width / c.height - (800 * 1.3) / (400 * 1.3)) < 0.02);
+});
+
+console.log('ClassMapper / catálogo');
+const labels = JSON.parse(fs.readFileSync(path.join(ROOT, 'models/labels.json'), 'utf8'));
+test('hay 55 etiquetas y todas tienen entrada en el catálogo', () => {
+  assert.strictEqual(labels.length, 55);
+  for (const l of labels) assert.ok(Catalog.MODEL_LABEL_TO_SIGN[l], 'falta ' + l);
+  assert.strictEqual(Object.keys(Catalog.MODEL_LABEL_TO_SIGN).length, 55);
+});
+test('forb_speed_over_30 → R-301 valor 30', () => {
+  const m = ClassMapper.map({ label: 'forb_speed_over_30', score: 0.9 });
+  assert.strictEqual(m.codigo, 'R-301');
+  assert.strictEqual(m.valor, 30);
+  assert.strictEqual(m.signType, 'R-301_30');
+  assert.strictEqual(m.modelLabel, 'forb_speed_over_30');
+  assert.strictEqual(m.category, 'velocidad');
+});
+test('prio_priority_road → R-3', () => {
+  const m = ClassMapper.map({ label: 'prio_priority_road' });
+  assert.strictEqual(m.codigo, 'R-3');
+  assert.strictEqual(m.signType, 'R-3');
+});
+test('forb_ahead (sin código) → MODEL:forb_ahead', () => {
+  const m = ClassMapper.map({ label: 'forb_ahead' });
+  assert.strictEqual(m.codigo, null);
+  assert.strictEqual(m.signType, 'MODEL:forb_ahead');
+  assert.strictEqual(m.revisar, true);
+});
+test('claves signType únicas para etiquetas distintas', () => {
+  const seen = new Map();
+  for (const l of labels) {
+    const k = ClassMapper.map({ label: l }).signType;
+    assert.ok(!seen.has(k), `colisión ${k}: ${seen.get(k)} y ${l}`);
+    seen.set(k, l);
+  }
+  assert.strictEqual(ClassMapper.map({ label: 'mand_left' }).signType, 'R-400_izquierda');
+  assert.strictEqual(ClassMapper.map({ label: 'mand_pass_left_right' }).signType, 'R-401_ambos');
+  assert.strictEqual(ClassMapper.map({ label: 'forb_weight_over_3.5t' }).signType, 'R-107_3.5');
+});
+test('SIGN_CATALOG contiene todas las claves, UNKNOWN y H_*', () => {
+  for (const l of labels) assert.ok(SIGN_CATALOG[ClassMapper.map({ label: l }).signType], l);
+  assert.ok(SIGN_CATALOG.UNKNOWN && SIGN_CATALOG.H_PASO && SIGN_CATALOG.H_CENTRO && SIGN_CATALOG.H_STOP);
+  assert.strictEqual(SIGN_CATALOG['R-301_50'].valor, 50);
+});
+
+console.log('EvaluationEngine');
+test('propose analiza el crop completo y calcula el área con sourceW×sourceH', () => {
+  imageDataCalls = [];
+  const crop = { width: 208, height: 208, getContext: fakeCanvas().getContext };
+  const d = { signType: 'R-3', category: 'prioridad', confidence: 0.8, bbox: [400, 400, 192, 108], sourceW: 1920, sourceH: 1080, crop };
+  const r = EvaluationEngine.propose(d, fakeCanvas());
+  assert.deepStrictEqual(imageDataCalls[0], [208, 208]);
+  assert.ok(r.values && typeof r.rating === 'number');
+  // 192*108/(1920*1080)=0.01 → ni <0.005 ni >0.05: visibilidad = base (conf 0.8 → cl 4 → 5)
+  assert.strictEqual(r.values.visibilidad, 5);
+});
+
+console.log(`\n${passed} correctas, ${failed} fallidas`);
+process.exit(failed ? 1 : 0);
