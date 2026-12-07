@@ -16,6 +16,8 @@ const Detector = (() => {
   let _sweepMode = false;
   let _mode = 'idle'; // 'video' | 'photo' | 'idle'
   let _busy = false;  // evita solapar inferencias asíncronas
+  let _gen = 0;       // generación del bucle: un bucle antiguo no sigue tras parar/reanudar
+  let _idleWaiters = []; // promesas que esperan a que termine la inferencia en curso
 
   async function init(onProgress) {
     // Cargar YOLO de 55 clases (identificador preciso)
@@ -131,10 +133,12 @@ const Detector = (() => {
   // IDENTIFICACIÓN para el procesado: toma las mejores imágenes capturadas
   // y las pasa por el modelo de 55 clases para saber QUÉ señal es cada una.
   // signs: array de getBestSigns() del tracker (cada uno con .crop).
-  async function identifySigns(signs) {
+  // onProgress(hechas, total) permite mostrar el avance en pantalla.
+  async function identifySigns(signs, onProgress) {
     if (!_useYolo) return signs; // sin identificador, devolver tal cual
     const out = [];
     for (const s of signs) {
+      if (onProgress) { try { onProgress(out.length, signs.length); } catch {} }
       let identified = { ...s };
       try {
         if (s.crop && s.crop.width) {
@@ -160,17 +164,20 @@ const Detector = (() => {
       } catch(e) { Logger.warn('identify:', e); }
       out.push(identified);
     }
+    if (onProgress) { try { onProgress(out.length, signs.length); } catch {} }
     return out;
   }
 
   // Loop de detección en vídeo. onFrame(detections) para dibujar.
-  function startLoop(videoEl, onFrame) {
+  // opts.reset=false reanuda sin borrar las señales ya seguidas (pausa → seguir).
+  function startLoop(videoEl, onFrame, opts = {}) {
     stopLoop();
+    const gen = ++_gen;
     _running = true;
     _mode = 'video';
     _fts = performance.now();
     _fcount = 0;
-    SignTracker.reset();
+    if (opts.reset !== false) SignTracker.reset();
 
     if (!_offscreen) _offscreen = document.createElement('canvas');
     if (!_fullCanvas) _fullCanvas = document.createElement('canvas');
@@ -191,7 +198,7 @@ const Detector = (() => {
     const REST_AFTER = fastMode ? 30 : (_useYolo ? 250 : 0);
 
     const loop = async () => {
-      if (!_running) return;
+      if (!_running || gen !== _gen) return;
 
       if (!_busy && videoEl.readyState >= 2 && !videoEl.paused && videoEl.videoWidth > 0) {
         _busy = true;
@@ -215,6 +222,9 @@ const Detector = (() => {
 
           // En vídeo usamos el DETECTOR RÁPIDO (solo localiza, no clasifica)
           const dets = await detectFast(_offscreen);
+
+          // Si se paró el bucle durante la inferencia, descartar este fotograma
+          if (!_running || gen !== _gen) { _setIdle(); return; }
 
           // Alimentar el tracker (que guarda el mejor recorte solo cuando mejora)
           if (dets.length > 0) {
@@ -241,9 +251,10 @@ const Detector = (() => {
         } catch(e) {
           Logger.warn('loop:', e);
         }
-        _busy = false;
+        _setIdle();
       }
 
+      if (!_running || gen !== _gen) return;
       _loopId = setTimeout(loop, interval);
     };
 
@@ -256,6 +267,22 @@ const Detector = (() => {
     if (_loopId) { clearTimeout(_loopId); _loopId = null; }
   }
 
+  function _setIdle() {
+    _busy = false;
+    const w = _idleWaiters; _idleWaiters = [];
+    w.forEach(fn => fn());
+  }
+
+  // Resuelve cuando no queda ninguna inferencia del bucle en curso (máx. timeoutMs).
+  // Evita lanzar la identificación mientras el detector rápido sigue ocupando ONNX.
+  function whenIdle(timeoutMs = 5000) {
+    if (!_busy) return Promise.resolve();
+    return new Promise(res => {
+      const t = setTimeout(res, timeoutMs);
+      _idleWaiters.push(() => { clearTimeout(t); res(); });
+    });
+  }
+
   // Devuelve las mejores señales capturadas durante el vídeo
   function getBestSigns() {
     return SignTracker.getBestSigns(); // mínimo de apariciones por defecto del tracker
@@ -264,7 +291,7 @@ const Detector = (() => {
   function getFPS() { return _fps; }
 
   return {
-    init, detectFrame, detectFast, identifySigns, startLoop, stopLoop,
+    init, detectFrame, detectFast, identifySigns, startLoop, stopLoop, whenIdle,
     getBestSigns, getFPS, isReady, getEngine, hasFastDetector,
     setSweepMode: (v) => { _sweepMode = v; },
   };

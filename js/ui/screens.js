@@ -3,6 +3,7 @@ const Screens = (() => {
   let _current = null;
   const _stack = [];
   let _onLeaveCallback = null; // callback al salir de pantalla (ej: parar cámara)
+  let _backGuard = null;       // si devuelve true, el botón atrás de Android no sale de la pantalla
 
   function show(id, pushHistory = true) {
     const next = document.getElementById(`screen-${id}`);
@@ -54,11 +55,23 @@ const Screens = (() => {
   // Registrar callback que se ejecuta al salir de la pantalla actual
   function onLeave(fn) { _onLeaveCallback = fn; }
 
+  // Registrar una guarda para el botón atrás del sistema (null para quitarla)
+  function setBackGuard(fn) { _backGuard = fn; }
+
   function getCurrent() { return _current?.id?.replace('screen-', ''); }
 
   function init() {
     // Interceptar botón back del navegador/Android
     window.addEventListener('popstate', (e) => {
+      if (_backGuard) {
+        let blocked = false;
+        try { blocked = _backGuard(getCurrent()) === true; } catch {}
+        if (blocked) {
+          // Volver a meter la entrada en el historial para seguir en esta pantalla
+          history.pushState({ screen: getCurrent() }, '', '');
+          return;
+        }
+      }
       if (_stack.length > 0) {
         show(_stack.pop(), false);
       }
@@ -66,5 +79,5 @@ const Screens = (() => {
     show('splash', false);
   }
 
-  return { show, back, onLeave, getCurrent, init };
+  return { show, back, onLeave, setBackGuard, getCurrent, init };
 })();

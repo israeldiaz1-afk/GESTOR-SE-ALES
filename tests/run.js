@@ -202,5 +202,95 @@ test('propose analiza el crop completo y calcula el área con sourceW×sourceH',
   assert.strictEqual(r.values.visibilidad, 5);
 });
 
-console.log(`\n${passed} correctas, ${failed} fallidas`);
-process.exit(failed ? 1 : 0);
+// ── Detector (bucle de vídeo): parar, reanudar e identificar ──
+// Contexto propio con stubs de ONNX: la inferencia del detector rápido se
+// resuelve a mano para simular una inferencia lenta en curso.
+const dctx = vm.createContext({
+  console, setTimeout, clearTimeout, performance,
+  document: { createElement: () => fakeCanvas() },
+  Logger: { info() {}, warn(...a) { console.log('    aviso:', ...a); }, error() {} },
+  Geo, navigator: {}, ImageUtils: { cropToCanvas: () => fakeCanvas() },
+});
+vm.runInContext('var window = this;', dctx);
+['js/catalog.js', 'js/config.js', 'js/detection/classMapper.js', 'js/detection/signTracker.js']
+  .forEach(rel => vm.runInContext(fs.readFileSync(path.join(ROOT, rel), 'utf8'), dctx, { filename: rel }));
+vm.runInContext(`
+  var fastQueue = [];   // resolvers pendientes de FastDetector.detect
+  var yoloCalls = 0;
+  const FastDetector = { load: async () => {}, isAvailable: () => true,
+    detect: () => new Promise(r => fastQueue.push(r)) };
+  const YoloDetector = { load: async () => {}, isAvailable: () => true, isReady: () => true,
+    detect: async () => { yoloCalls++; return [{ label: 'forb_speed_over_50', score: 0.9, bbox: [0,0,10,10], classId: 1 }]; } };
+  const ObjectDetector = { load: async () => {}, isReady: () => true, detect: () => [] };
+`, dctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/detection/detector.js'), 'utf8'), dctx, { filename: 'js/detection/detector.js' });
+const D = vm.runInContext('Detector', dctx);
+const DTracker = vm.runInContext('SignTracker', dctx);
+const fastQueue = () => vm.runInContext('fastQueue', dctx);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const fakeVideo = { readyState: 4, paused: false, videoWidth: 1920, videoHeight: 1080 };
+// Resuelve la inferencia pendiente con una señal en el centro
+function resolveFast() {
+  const q = fastQueue(); const r = q.shift();
+  if (r) r([{ bbox: [220, 115, 40, 40], score: 0.9 }]);
+  return !!r;
+}
+async function waitPending(ms = 2000) {
+  const t = Date.now();
+  while (fastQueue().length === 0) { if (Date.now() - t > ms) throw new Error('sin inferencia'); await sleep(10); }
+}
+
+const asyncTests = [];
+function atest(name, fn) { asyncTests.push([name, fn]); }
+
+atest('reanudar tras pausa (reset:false) conserva las señales; reset:true las borra', async () => {
+  await D.init();
+  let frames = 0;
+  D.startLoop(fakeVideo, () => { frames++; }, { reset: true });
+  for (let i = 0; i < 4; i++) { await waitPending(); resolveFast(); await sleep(5); }
+  D.stopLoop(); await D.whenIdle();
+  const n = DTracker.getBestSigns().length;
+  assert.strictEqual(n, 1);
+  D.startLoop(fakeVideo, () => {}, { reset: false });
+  assert.strictEqual(DTracker.getBestSigns().length, 1, 'la pausa no debe borrar señales');
+  D.stopLoop(); await sleep(5);
+  for (const r of fastQueue().splice(0)) r([]);
+  D.startLoop(fakeVideo, () => {}, { reset: true });
+  assert.strictEqual(DTracker.getBestSigns().length, 0);
+  D.stopLoop(); for (const r of fastQueue().splice(0)) r([]); await D.whenIdle();
+});
+
+atest('stopLoop: whenIdle espera la inferencia en curso y su resultado se descarta', async () => {
+  let frames = 0;
+  D.startLoop(fakeVideo, () => { frames++; }, { reset: true });
+  await waitPending();
+  D.stopLoop();                       // parar con la inferencia a medias
+  let idle = false; const w = D.whenIdle().then(() => { idle = true; });
+  await sleep(20);
+  assert.strictEqual(idle, false, 'whenIdle no debe resolver con inferencia en curso');
+  resolveFast(); await w;
+  assert.strictEqual(frames, 0, 'tras parar no se llama a onFrame');
+  assert.strictEqual(DTracker.getBestSigns(1).length, 0, 'tras parar no se alimenta el tracker');
+  await sleep(700);
+  assert.strictEqual(fastQueue().length, 0, 'el bucle parado no lanza más inferencias');
+});
+
+atest('identifySigns informa del avance y deja el código oficial', async () => {
+  const crop = fakeCanvas();
+  const signs = [{ id: 1, crop }, { id: 2, crop }];
+  const prog = [];
+  const out = await D.identifySigns(signs, (d, n) => prog.push(`${d}/${n}`));
+  assert.deepStrictEqual(prog, ['0/2', '1/2', '2/2']);
+  assert.strictEqual(out[0].codigo, 'R-301');
+  assert.strictEqual(out[0].valor, 50);
+});
+
+(async () => {
+  console.log('Detector (vídeo)');
+  for (const [name, fn] of asyncTests) {
+    try { await fn(); passed++; console.log('  ok   ' + name); }
+    catch (e) { failed++; console.log('  FAIL ' + name + '\n       ' + (e && e.message)); }
+  }
+  console.log(`\n${passed} correctas, ${failed} fallidas`);
+  process.exit(failed ? 1 : 0);
+})();
