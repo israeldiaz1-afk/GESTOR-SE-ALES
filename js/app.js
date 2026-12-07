@@ -22,6 +22,12 @@ const Toast = {
   },
 };
 
+// Escapa texto del usuario antes de insertarlo con innerHTML
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+}
+
 // ── Perfiles ──
 const Profile = {
   _KEY: 'rs_profiles',
@@ -63,7 +69,29 @@ const App = {
   photoDets:  [],
   // Canvas del cámara para modo foto
   _photoCamStream: null,
+  _geoUnsub: null,   // baja del oyente de GPS del modo vídeo
+  _wakeLock: null,   // Wake Lock de pantalla mientras el modo vídeo está activo
 };
+
+// ── Wake Lock (mantener la pantalla encendida en vídeo) ──
+async function _acquireWakeLock() {
+  try {
+    if (!navigator.wakeLock || App._wakeLock) return;
+    App._wakeLock = await navigator.wakeLock.request('screen');
+    App._wakeLock.addEventListener('release', () => { App._wakeLock = null; });
+  } catch (e) { App._wakeLock = null; }
+}
+function _releaseWakeLock() {
+  try {
+    const wl = App._wakeLock;
+    App._wakeLock = null;
+    if (wl) wl.release().catch(() => {});
+  } catch (e) {}
+}
+// El navegador libera el bloqueo al ocultar la página: volver a pedirlo si seguimos en vídeo
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && App.videoActive) _acquireWakeLock();
+});
 
 /* ══════════════════════════════
    BOOT
@@ -72,6 +100,9 @@ async function boot() {
   Screens.init();
   const prog   = p  => { const el=document.getElementById('splash-progress'); if(el) el.style.width=p+'%'; };
   const status = s  => { const el=document.getElementById('splash-status');   if(el) el.textContent=s; };
+
+  // Pedir almacenamiento persistente (evita que el navegador borre la BD en falta de espacio)
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
 
   prog(10); status('Base de datos…');
   try { await DB.init(); } catch(e) { console.warn('DB init failed:', e); }
@@ -179,8 +210,8 @@ function _renderProfiles() {
     <div class="eval-card">
       <div class="eval-card-icon" style="background:rgba(245,197,24,.12)">👤</div>
       <div class="eval-card-body">
-        <div class="eval-card-title">${p.name}${p.id===active?.id?' <span class="profile-badge">ACTIVO</span>':''}</div>
-        <div class="eval-card-meta">${[p.org,p.email].filter(Boolean).join(' · ')}</div>
+        <div class="eval-card-title">${escapeHtml(p.name)}${p.id===active?.id?' <span class="profile-badge">ACTIVO</span>':''}</div>
+        <div class="eval-card-meta">${escapeHtml([p.org,p.email].filter(Boolean).join(' · '))}</div>
       </div>
       <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
         <button class="btn-text-accent" onclick="Profile.setActive('${p.id}');_renderProfiles();_applyProfile();Toast.show('Perfil activado','success')">Activar</button>
@@ -209,12 +240,14 @@ async function _startVideo() {
   }
 
   App.videoActive = true;
+  _acquireWakeLock();
 
   // Registrar callback para parar cámara al salir
   Screens.onLeave(() => _stopVideo());
 
   // GPS
-  Geo.onUpdate(pos => _setTxt('gps-text', Geo.formatCoords(pos)));
+  // Registrar el oyente una sola vez (no acumular uno por cada entrada al modo vídeo)
+  if (!App._geoUnsub) App._geoUnsub = Geo.onUpdate(pos => _setTxt('gps-text', Geo.formatCoords(pos)));
   const pos = Geo.getPos();
   if (pos) _setTxt('gps-text', Geo.formatCoords(pos));
 
@@ -261,6 +294,7 @@ function _stopVideo() {
   Detector.stopLoop();
   Camera.stop();
   App.videoActive = false;
+  _releaseWakeLock();
   const c = document.getElementById('detection-canvas');
   if (c) c.getContext('2d').clearRect(0,0,c.width,c.height);
 }
@@ -304,8 +338,13 @@ async function _evalFromVideo() {
       category: s.category,
       confidence: s.confidence,
       bbox: s.bbox,
-      sourceW: snap.width,
-      sourceH: snap.height,
+      // Dimensiones del frame del que salió cada señal (no las del snap)
+      sourceW: s.sourceW || snap.width,
+      sourceH: s.sourceH || snap.height,
+      classId: s.classId,
+      label: s.label,
+      codigo: s.codigo, valor: s.valor, etiqueta: s.etiqueta,
+      modelLabel: s.modelLabel, revisar: s.revisar,
       dominantColor: s.color,
       color: s.color,
       isHorizontal: s.isHorizontal,
