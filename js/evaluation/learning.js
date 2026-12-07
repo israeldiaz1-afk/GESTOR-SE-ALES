@@ -7,6 +7,7 @@ const Learning = (() => {
   function _rebuild(events){
     _adj={};_counts={};
     for(const ev of [...events].sort((a,b)=>a.ts-b.ts)){
+      if(ev.kind==='type'||!ev.param) continue; // eventos de corrección de tipo: no son parámetros
       const k=`${ev.signType}::${ev.param}`;
       if(!_adj[k]){_adj[k]=0;_counts[k]=0;}
       _adj[k]=_adj[k]*0.7+ev.delta*0.3;_counts[k]++;
@@ -33,8 +34,10 @@ const Learning = (() => {
   async function getAccuracy(){
     try{
       const ev=await DB.getAllEvents();if(!ev.length) return null;
-      const changed=ev.filter(e=>e.delta!==0).length;
-      return Math.round(((ev.length-changed)/ev.length)*100);
+      const pe=ev.filter(e=>e.kind!=='type'&&e.param); // solo eventos de parámetros
+      if(!pe.length) return null;
+      const changed=pe.filter(e=>e.delta!==0).length;
+      return Math.round(((pe.length-changed)/pe.length)*100);
     }catch{return null;}
   }
   async function reset(){await DB.clearLearning();_adj={};_counts={};Logger.info('Learning reset');}
