@@ -16,10 +16,10 @@ const Exporter = (() => {
   function _csv(records){
     const sep=';';
     const paramIds=PARAMS.map(p=>p.id);
-    const headers=['ID','Fecha','Tipo','Categoría','Estado','Rating AI','Rating Final','Confianza',...paramIds.map(id=>`${id}(AI)`),...paramIds.map(id=>`${id}(U)`),'Lat','Lng'];
+    const headers=['ID','Fecha','Tipo','Código','Valor','Etiqueta modelo','Categoría','Estado','Rating AI','Rating Final','Confianza',...paramIds.map(id=>`${id}(AI)`),...paramIds.map(id=>`${id}(U)`),'Lat','Lng'];
     const rows=records.map(r=>{
       const d=new Date(r.ts);
-      return [r.id,d.toLocaleDateString('es-ES'),r.signType,r.category,r.status,r.aiRating??'',r.finalRating??'',r.confidence??'',
+      return [r.id,d.toLocaleDateString('es-ES'),r.signType,r.codigo??'',r.valor??'',r.modelLabel??'',r.category,r.status,r.aiRating??'',r.finalRating??'',r.confidence??'',
         ...paramIds.map(id=>r.aiValues?.[id]??''),...paramIds.map(id=>r.userValues?.[id]??''),r.lat??'',r.lng??'']
         .map(v=>`"${String(v).replace(/"/g,'""')}"`).join(sep);
     });
@@ -29,7 +29,7 @@ const Exporter = (() => {
   function _kml(records){
     const pm=records.filter(r=>r.lat&&r.lng).map(r=>{
       const info=SIGN_CATALOG[r.signType]||{};
-      return `  <Placemark><name>${r.signType} — ${info.label||'Señal'}</name>
+      return `  <Placemark><name>${r.codigo?r.codigo+' — ':''}${r.signType} — ${info.label||'Señal'}</name>
     <description>Rating: ${r.finalRating??r.aiRating} | ${r.status}</description>
     <Point><coordinates>${r.lng},${r.lat},0</coordinates></Point></Placemark>`;
     }).join('\n');
@@ -39,7 +39,7 @@ const Exporter = (() => {
   function _html(records){
     const rows=records.map(r=>{
       const info=SIGN_CATALOG[r.signType]||{};const rating=r.finalRating??r.aiRating??0;const d=new Date(r.ts);
-      return `<tr><td>${r.id}</td><td>${d.toLocaleDateString('es-ES')}</td><td><strong>${r.signType}</strong><br><small>${info.label||''}</small></td><td>${r.status}</td><td style="color:${ratingColor(rating)};font-weight:700">${rating}</td><td>${r.lat?`${r.lat.toFixed(5)},${r.lng.toFixed(5)}`:'—'}</td></tr>`;
+      return `<tr><td>${r.id}</td><td>${d.toLocaleDateString('es-ES')}</td><td><strong>${r.codigo||r.signType}</strong>${r.valor!=null?` (${r.valor})`:''}<br><small>${info.label||''}</small></td><td>${r.status}</td><td style="color:${ratingColor(rating)};font-weight:700">${rating}</td><td>${r.lat?`${r.lat.toFixed(5)},${r.lng.toFixed(5)}`:'—'}</td></tr>`;
     }).join('');
     const avg=records.length?Math.round(records.reduce((a,r)=>a+(r.finalRating??r.aiRating??0),0)/records.length):0;
     _dl('roadsign_report.html','text/html',`<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>RoadSign Report</title>
