@@ -39,7 +39,7 @@ const YoloDetector = (() => {
   // Comprueba si existe la copia local de ORT
   async function _hasLocalORT() {
     try { const r = await fetch(ORT_LOCAL, { method: 'HEAD' }); return r.ok; }
-    catch { return false; }
+    catch { return true; } // sin red: el CDN tampoco sirve; usar la copia local (caché)
   }
 
   // Carga ONNX Runtime Web desde CDN (solo una vez)
@@ -83,7 +83,7 @@ const YoloDetector = (() => {
       const res = await fetch(MODEL_URL, { method: 'HEAD' });
       return res.ok;
     } catch {
-      return false;
+      return true; // sin red: intentar cargarlo desde la caché; si falla, se pasa a modo color
     }
   }
 

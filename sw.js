@@ -1,7 +1,17 @@
 'use strict';
-const CACHE = 'roadsign-v2.6';
+const CACHE = 'roadsign-v2.7';
 // Caché aparte para modelos y runtime ONNX (grandes): cache-first, se llenan al pedirlos
 const MODELS_CACHE = 'roadsign-models-v1';
+// Modelos, etiquetas y motor ONNX: se descargan en la instalación para que la IA
+// funcione sin conexión desde la primera vez. Solo se bajan si aún no están.
+const MODEL_ASSETS = [
+  './models/model.onnx',
+  './models/model_detector.onnx',
+  './models/labels.json',
+  './vendor/ort/ort.min.js',
+  './vendor/ort/ort-wasm-simd-threaded.mjs',
+  './vendor/ort/ort-wasm-simd-threaded.wasm',
+];
 const ASSETS = [
   './',
   './index.html',
@@ -46,6 +56,12 @@ self.addEventListener('install', e => {
         // Intentar cachear cada asset individualmente para no fallar todo si uno da 404
         return Promise.allSettled(ASSETS.map(url => c.add(url)));
       })
+      .then(() => caches.open(MODELS_CACHE))
+      .then(mc => Promise.allSettled(MODEL_ASSETS.map(async url => {
+        if (await mc.match(url)) return;          // ya descargado en una versión anterior
+        const res = await fetch(url, { cache: 'reload' });
+        if (res.ok && res.status === 200) await mc.put(url, res);
+      })))
       .then(() => self.skipWaiting())
   );
 });
@@ -59,13 +75,36 @@ self.addEventListener('activate', e => {
 });
 
 self.addEventListener('fetch', e => {
-  // Solo interceptar GET del mismo origen
-  if (e.request.method !== 'GET') return;
-
   const url = new URL(e.request.url);
 
   // No interceptar recursos externos (CDN de ONNX Runtime, etc.)
   if (url.origin !== self.location.origin) return;
+
+  // HEAD (la app comprueba así si existen los modelos): responder desde la caché
+  // si hay copia, para que sin conexión no se den por ausentes.
+  if (e.request.method === 'HEAD') {
+    e.respondWith(
+      caches.match(url.href, { ignoreSearch: true }).then(cached =>
+        cached
+          ? new Response(null, { status: 200, headers: cached.headers })
+          : fetch(e.request)
+      )
+    );
+    return;
+  }
+
+  // Solo interceptar GET
+  if (e.request.method !== 'GET') return;
+
+  // Abrir la app (también la instalada o con ?debug): servir index desde la caché
+  if (e.request.mode === 'navigate') {
+    e.respondWith(
+      caches.match(e.request, { ignoreSearch: true })
+        .then(cached => cached || caches.match('./', { ignoreSearch: true }))
+        .then(cached => cached || fetch(e.request))
+    );
+    return;
+  }
 
   // Modelos y runtime ONNX (.onnx, .wasm, .mjs): cache-first en su propia caché.
   // No se precachean en install: se guardan la primera vez que se piden.
