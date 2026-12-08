@@ -97,6 +97,9 @@ document.addEventListener('visibilitychange', () => {
    BOOT
    ══════════════════════════════ */
 async function boot() {
+  // Versión visible (una sola fuente: APP_CONFIG.version)
+  _setTxt('splash-version', `v${APP_CONFIG.version} · España`);
+  _setTxt('settings-version', APP_CONFIG.version);
   Screens.init();
   const prog   = p  => { const el=document.getElementById('splash-progress'); if(el) el.style.width=p+'%'; };
   const status = s  => { const el=document.getElementById('splash-status');   if(el) el.textContent=s; };
@@ -799,6 +802,17 @@ function _hide(id)        { const el=typeof id==='string'?document.getElementByI
 // ── Service Worker ──
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
+    // Cuando un service worker nuevo toma el control (nueva versión publicada),
+    // recargar para usarla, salvo si se está grabando o evaluando.
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded) return;
+      const busy = App.videoActive || App._evaluating || Screens.getCurrent() === 'evaluation';
+      if (busy) { Toast.show('Nueva versión disponible: se aplicará al volver a abrir la app', 'info', 4000); return; }
+      reloaded = true;
+      location.reload();
+    });
     navigator.serviceWorker.register('./sw.js')
       .then(r => console.log('[SW] registered:', r.scope))
       .catch(e => console.warn('[SW] error:', e));
