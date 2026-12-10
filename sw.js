@@ -1,5 +1,5 @@
 'use strict';
-const CACHE = 'roadsign-v2.9';
+const CACHE = 'roadsign-v2.10';
 // Caché aparte para modelos y runtime ONNX (grandes): cache-first, se llenan al pedirlos
 const MODELS_CACHE = 'roadsign-models-v1';
 // Modelos, etiquetas y motor ONNX: se descargan en la instalación para que la IA
@@ -96,12 +96,13 @@ self.addEventListener('fetch', e => {
   // Solo interceptar GET
   if (e.request.method !== 'GET') return;
 
-  // Abrir la app (también la instalada o con ?debug): servir index desde la caché
+  // Abrir la app (también la instalada o con ?debug): servir index desde la caché.
+  // Otras páginas (por ejemplo tools/) van a la red; solo sin conexión se cae a la app.
   if (e.request.mode === 'navigate') {
     e.respondWith(
       caches.match(e.request, { ignoreSearch: true })
-        .then(cached => cached || caches.match('./', { ignoreSearch: true }))
-        .then(cached => cached || fetch(e.request))
+        .then(cached => cached || fetch(e.request)
+          .catch(() => caches.match('./', { ignoreSearch: true })))
     );
     return;
   }

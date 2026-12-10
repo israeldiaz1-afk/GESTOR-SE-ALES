@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prueba de grabación (fase 1)</title>
+<style>
+  body{margin:0;font:16px/1.45 system-ui,sans-serif;background:#0f1115;color:#e8e8ee}
+  main{max-width:640px;margin:auto;padding:16px}
+  h1{font-size:22px;margin:4px 0 8px}
+  p{color:#b8bccb;margin:6px 0}
+  button,select{font:600 16px system-ui;min-height:48px;padding:0 16px;border-radius:8px;border:1px solid #4c6fff;background:#1c2340;color:#fff;margin:4px 4px 4px 0}
+  button:disabled{opacity:.45}
+  video{width:100%;max-height:45vh;background:#000;border-radius:8px;margin-top:8px}
+  #estado{font-weight:600;margin-top:10px;min-height:1.5em}
+  pre{white-space:pre-wrap;background:#171a22;padding:12px;border-radius:8px;font-size:13px;overflow-x:auto}
+  .fila{display:flex;flex-wrap:wrap;align-items:center}
+</style>
+</head>
+<body>
+<main>
+  <h1>Prueba de grabación (fase 1)</h1>
+  <p>Graba con la cámara trasera y el GPS, guarda el vídeo en el almacenamiento del navegador y luego lo vuelve a leer fotograma a fotograma. No toca los datos de la app.</p>
+  <p>Úsala en marcha, con el móvil en su soporte y la pantalla encendida.</p>
+  <div class="fila">
+    <label for="dur">Duración:</label>
+    <select id="dur"><option value="10">10 s</option><option value="30" selected>30 s</option><option value="60">60 s</option></select>
+  </div>
+  <div class="fila">
+    <button id="bGrabar">Grabar</button>
+    <button id="bParar" disabled>Parar</button>
+    <button id="bCopiar" disabled>Copiar resumen</button>
+  </div>
+  <div class="fila">
+    <a id="aVideo" download hidden><button type="button">Descargar vídeo</button></a>
+    <a id="aGps" download hidden><button type="button">Descargar GPS</button></a>
+  </div>
+  <div id="estado"></div>
+  <video id="v" muted playsinline></video>
+  <pre id="res">Pulsa Grabar.</pre>
+</main>
+<script>
+{
+'use strict';
+const $ = id => document.getElementById(id);
+const R = {};               // resumen
+const gps = [];             // registro GPS
+let stream = null, rec = null, wake = null, watchId = null, tStart = null, timer = null;
+let opfsFile = null, writable = null, chunksMem = [], usaOpfs = false, nombre = '', mime = '';
+let cola = Promise.resolve();
+
+const TIPOS = [
+  'video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1', 'video/mp4',
+  'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm',
+];
+
+function estado(t) { $('estado').textContent = t; }
+function mostrar() {
+  const L = [];
+  const add = (k, v) => { if (v !== undefined && v !== null && v !== '') L.push(`${k}: ${v}`); };
+  add('Navegador', navigator.userAgent);
+  add('Formatos admitidos', R.tipos);
+  add('Formato usado', R.mime);
+  add('Almacenamiento', R.almacen);
+  add('Cuota del navegador', R.cuota);
+  add('Resolución pedida / real', R.resol);
+  add('fps de cámara', R.fpsCam);
+  add('Duración grabada', R.dur);
+  add('Tamaño', R.mb);
+  add('Bitrate real', R.mbps);
+  add('Posiciones GPS', R.nGps);
+  add('Primer GPS tras el inicio del vídeo', R.gpsPrimero);
+  add('Intervalo medio GPS', R.gpsInt);
+  add('Precisión GPS media', R.gpsAcc);
+  add('Desfase reloj GPS - reloj del sistema', R.gpsReloj);
+  add('Duración leída del archivo', R.durArchivo);
+  add('Lectura por búsqueda (8 por s de vídeo)', R.lecturaBusq);
+  add('Error de tiempo en la búsqueda', R.errBusq);
+  add('Lectura reproduciendo a velocidad 1', R.lecturaRep);
+  add('Errores', R.errores);
+  $('res').textContent = L.join('\n') || '—';
+}
+function error(e) {
+  R.errores = (R.errores ? R.errores + ' | ' : '') + (e && e.message || String(e));
+  mostrar();
+}
+
+// 1) Formatos admitidos por MediaRecorder
+R.tipos = TIPOS.map(t => `${t} ${MediaRecorder.isTypeSupported(t) ? 'sí' : 'no'}`).join('; ');
+mime = TIPOS.find(t => MediaRecorder.isTypeSupported(t)) || '';
+mostrar();
+
+async function cuota() {
+  try { const e = await navigator.storage.estimate(); return `${(e.usage/1e6).toFixed(0)} MB usados de ${(e.quota/1e9).toFixed(1)} GB`; }
+  catch { return 'no disponible'; }
+}
+
+async function prepararOpfs() {
+  const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
+  nombre = `prueba-${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}.${ext}`;
+  try {
+    const raiz = await navigator.storage.getDirectory();
+    // Borrar pruebas anteriores para no llenar el almacenamiento
+    for await (const [n] of raiz.entries()) if (n.startsWith('prueba-')) await raiz.removeEntry(n).catch(() => {});
+    const fh = await raiz.getFileHandle(nombre, { create: true });
+    writable = await fh.createWritable();
+    opfsFile = fh; usaOpfs = true;
+    R.almacen = 'OPFS (trozos de 1 s escritos durante la grabación)';
+  } catch (e) {
+    usaOpfs = false;
+    R.almacen = 'memoria (OPFS no disponible: ' + e.message + ')';
+  }
+}
+
+$('bGrabar').onclick = async () => {
+  $('bGrabar').disabled = true; $('bCopiar').disabled = true;
+  $('aVideo').hidden = true; $('aGps').hidden = true;
+  for (const k of Object.keys(R)) if (k !== 'tipos') delete R[k];
+  gps.length = 0; chunksMem = []; R.mime = mime || 'ninguno';
+  if (!mime) { error('MediaRecorder no admite ningún formato de vídeo'); return; }
+  try {
+    estado('Abriendo cámara…');
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    const st = stream.getVideoTracks()[0].getSettings();
+    R.resol = `1920×1080 (ideal) / ${st.width}×${st.height}`;
+    R.fpsCam = st.frameRate ? st.frameRate.toFixed(1) : '?';
+    const v = $('v'); v.srcObject = stream; await v.play().catch(() => {});
+    await prepararOpfs();
+    R.cuota = await cuota();
+    try { wake = await navigator.wakeLock.request('screen'); } catch {}
+    rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8000000 });
+    rec.ondataavailable = ev => {
+      if (!ev.data || !ev.data.size) return;
+      if (usaOpfs) cola = cola.then(() => writable.write(ev.data)).catch(error);
+      else chunksMem.push(ev.data);
+    };
+    rec.onstart = () => {
+      tStart = performance.now();
+      // GPS con el tiempo del vídeo (ms desde el inicio de la grabación)
+      watchId = navigator.geolocation.watchPosition(p => {
+        const now = performance.now();
+        gps.push({ tVideo: Math.round(now - tStart), ts: p.timestamp, reloj: Date.now(),
+          lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy,
+          rumbo: p.coords.heading, vel: p.coords.speed });
+      }, e => error('GPS: ' + e.message), { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+      const dur = +$('dur').value;
+      let s = 0;
+      timer = setInterval(() => { s++; estado(`Grabando ${s} / ${dur} s · GPS: ${gps.length} posiciones`); if (s >= dur) parar(); }, 1000);
+      $('bParar').disabled = false;
+    };
+    rec.onstop = terminar;
+    rec.start(1000);
+  } catch (e) { error(e); estado('Error al grabar'); $('bGrabar').disabled = false; }
+};
+
+function parar() {
+  clearInterval(timer); $('bParar').disabled = true;
+  if (rec && rec.state !== 'inactive') rec.stop();
+}
+$('bParar').onclick = parar;
+
+async function terminar() {
+  const tFin = performance.now();
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  stream.getTracks().forEach(t => t.stop());
+  try { wake && await wake.release(); } catch {}
+  estado('Guardando…');
+  let file;
+  try {
+    if (usaOpfs) { await cola; await writable.close(); file = await opfsFile.getFile(); }
+    else file = new Blob(chunksMem, { type: mime });
+  } catch (e) { error(e); return; }
+  const durS = (tFin - tStart) / 1000;
+  R.dur = `${durS.toFixed(1)} s`;
+  R.mb = `${(file.size / 1e6).toFixed(1)} MB`;
+  R.mbps = `${(file.size * 8 / 1e6 / durS).toFixed(1)} Mbps`;
+  R.nGps = String(gps.length);
+  if (gps.length) {
+    R.gpsPrimero = `${(gps[0].tVideo / 1000).toFixed(1)} s`;
+    if (gps.length > 1) R.gpsInt = `${((gps.at(-1).tVideo - gps[0].tVideo) / (gps.length - 1) / 1000).toFixed(2)} s`;
+    R.gpsAcc = `${(gps.reduce((a, g) => a + g.acc, 0) / gps.length).toFixed(1)} m`;
+    R.gpsReloj = `${Math.round(gps.reduce((a, g) => a + (g.reloj - g.ts), 0) / gps.length)} ms (positivo: la posición llega con ese retraso)`;
+  }
+  R.cuota = await cuota();
+  mostrar();
+  const url = URL.createObjectURL(file);
+  $('aVideo').href = url; $('aVideo').download = nombre; $('aVideo').hidden = false;
+  const gUrl = URL.createObjectURL(new Blob([JSON.stringify({ inicio: new Date(Date.now() - (performance.now() - tStart)).toISOString(), formato: mime, gps }, null, 1)], { type: 'application/json' }));
+  $('aGps').href = gUrl; $('aGps').download = nombre.replace(/\.\w+$/, '-gps.json'); $('aGps').hidden = false;
+  await leer(url);
+  estado('Terminado. Copia el resumen y pégalo en el chat.');
+  $('bGrabar').disabled = false; $('bCopiar').disabled = false;
+}
+
+const espera = (el, ev, ms = 5000) => new Promise((res, rej) => {
+  const t = setTimeout(() => rej(new Error('tiempo agotado esperando ' + ev)), ms);
+  el.addEventListener(ev, () => { clearTimeout(t); res(); }, { once: true });
+});
+
+// Un fotograma presentado tras una búsqueda: requestVideoFrameCallback si existe, con límite de tiempo
+function fotograma(v, ms = 1000) {
+  return new Promise(res => {
+    if (!v.requestVideoFrameCallback) return res(null);
+    const t = setTimeout(() => res(null), ms);
+    v.requestVideoFrameCallback((now, meta) => { clearTimeout(t); res(meta); });
+  });
+}
+
+async function leer(url) {
+  const v = $('v');
+  v.srcObject = null; v.src = url; v.muted = true;
+  try {
+    estado('Leyendo el vídeo…');
+    await espera(v, 'loadedmetadata', 10000);
+    // Los vídeos de MediaRecorder pueden no traer duración (Infinity): forzarla
+    if (!isFinite(v.duration)) {
+      v.currentTime = 1e9;
+      await espera(v, 'durationchange', 10000).catch(() => {});
+      v.currentTime = 0; await espera(v, 'seeked').catch(() => {});
+    }
+    const D = v.duration;
+    R.durArchivo = isFinite(D) ? `${D.toFixed(2)} s (${v.videoWidth}×${v.videoHeight})` : 'desconocida';
+    mostrar();
+    if (!isFinite(D)) return;
+
+    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+
+    // a) Búsqueda por tiempo: 8 fotogramas por segundo de vídeo
+    const paso = 1 / 8; let n = 0, errSum = 0, errN = 0, errMax = 0;
+    const t0 = performance.now();
+    for (let t = 0; t < D - 0.05; t += paso) {
+      const pf = fotograma(v);
+      v.currentTime = t;
+      await espera(v, 'seeked');
+      const meta = await pf;
+      ctx.drawImage(v, 0, 0);
+      ctx.getImageData(c.width >> 1, c.height >> 1, 8, 8); // forzar la lectura del fotograma
+      if (meta && typeof meta.mediaTime === 'number') { const e = Math.abs(meta.mediaTime - t); errSum += e; errN++; errMax = Math.max(errMax, e); }
+      n++;
+      if (n % 16 === 0) estado(`Leyendo por búsqueda: ${t.toFixed(0)} / ${D.toFixed(0)} s`);
+    }
+    const ms = performance.now() - t0;
+    R.lecturaBusq = `${n} fotogramas en ${(ms / 1000).toFixed(1)} s → ${(n * 1000 / ms).toFixed(1)} fotogramas/s, ${(ms / n).toFixed(0)} ms por fotograma (incluye dibujarlo a resolución completa)`;
+    R.errBusq = errN ? `medio ${(errSum / errN * 1000).toFixed(0)} ms, máximo ${(errMax * 1000).toFixed(0)} ms` : 'sin requestVideoFrameCallback';
+    mostrar();
+
+    // b) Reproducción a velocidad 1: fotogramas que llegan a presentarse
+    if (v.requestVideoFrameCallback) {
+      estado('Leyendo reproduciendo…');
+      v.currentTime = 0; await espera(v, 'seeked');
+      let cuenta = 0, primero = null, ultimo = null;
+      const cb = (now, meta) => { cuenta++; if (primero === null) primero = meta.mediaTime; ultimo = meta.mediaTime; if (!v.paused && !v.ended) v.requestVideoFrameCallback(cb); };
+      v.requestVideoFrameCallback(cb);
+      await v.play();
+      await espera(v, 'ended', (D + 15) * 1000).catch(() => {});
+      const span = (ultimo ?? 0) - (primero ?? 0);
+      R.lecturaRep = `${cuenta} fotogramas presentados en ${span.toFixed(1)} s de vídeo → ${span > 0 ? (cuenta / span).toFixed(1) : '?'} por s`;
+      mostrar();
+    }
+  } catch (e) { error(e); }
+}
+
+$('bCopiar').onclick = async () => {
+  try { await navigator.clipboard.writeText($('res').textContent); estado('Resumen copiado.'); }
+  catch { estado('No se pudo copiar: selecciona el texto y cópialo a mano.'); }
+};
+}
+</script>
+</body>
+</html>
