@@ -27,6 +27,7 @@ const SignTracker = (() => {
   const HIST_N = 4;           // apariciones recientes para estimar la velocidad
   const MAX_CROP_SIDE = 384;  // lado mayor máximo del recorte guardado (px)
   const CROP_MARGIN = 0.15;   // margen por cada lado respecto al bbox
+  const ID_WIN = 640;         // lado de la ventana a resolución nativa para identificar (entrada del modelo de 55 clases)
 
   let _minHits = 3;           // apariciones mínimas para que salga en getBestSigns
 
@@ -93,6 +94,11 @@ const SignTracker = (() => {
         norm: [x/frameW, y/frameH, w/frameW, h/frameH],
         cx: (x + w/2) / frameW, cy: (y + h/2) / frameH,
       });
+    }
+
+    // Pistas cerradas con menos apariciones que el mínimo: no se evaluarán, liberar su ventana
+    for (const t of _tracks) {
+      if (t.idWin && t.count < _minHits && (now - t.lastSeen) >= TRACK_TTL) t.idWin = null;
     }
 
     // Candidatos: tracks vivos (vistos hace menos de TRACK_TTL), misma clase
@@ -170,6 +176,27 @@ const SignTracker = (() => {
     t.sourceH = fullH;
     t.confidence = det.score;
     t.bestCrop = _extractCrop(full, bboxFull, fullW, fullH);
+    const w = _extractWindow(full, bboxFull, fullW, fullH);
+    t.idWin = w.canvas; t.idBox = w.box;
+  }
+
+  // Ventana para IDENTIFICAR: cuadrado de ID_WIN px del fotograma completo, a resolución
+  // nativa, centrado en la señal y desplazado para no salirse. Si la caja es grande, el lado
+  // es el de la caja más un 30 %. El modelo de 55 clases se entrenó con escenas, no con
+  // recortes ajustados ampliados: con contexto alrededor la reconoce mucho mejor.
+  // Devuelve también la caja de la señal en coordenadas de la ventana.
+  function _extractWindow(fullCanvas, bboxFull, fullW, fullH) {
+    const [x, y, w, h] = bboxFull;
+    let S = Math.max(ID_WIN, Math.ceil(Math.max(w, h) * 1.3));
+    S = Math.min(S, Math.max(fullW, fullH));
+    const sw = Math.min(S, fullW), sh = Math.min(S, fullH);
+    const cx = x + w / 2, cy = y + h / 2;
+    const x0 = Math.round(Math.min(Math.max(0, cx - sw / 2), fullW - sw));
+    const y0 = Math.round(Math.min(Math.max(0, cy - sh / 2), fullH - sh));
+    const out = document.createElement('canvas');
+    out.width = sw; out.height = sh;
+    try { out.getContext('2d').drawImage(fullCanvas, x0, y0, sw, sh, 0, 0, sw, sh); } catch {}
+    return { canvas: out, box: [x - x0, y - y0, w, h] };
   }
 
   // Puntuación de calidad de una detección [0..1+]
@@ -290,6 +317,7 @@ const SignTracker = (() => {
         sourceW: t.sourceW,
         sourceH: t.sourceH,
         crop: t.bestCrop,
+        idWin: t.idWin, idBox: t.idBox,
         confidence: t.confidence,
         qualityScore: t.bestScore,
         isHorizontal: t.isHorizontal,
@@ -301,5 +329,8 @@ const SignTracker = (() => {
 
   function getActiveCount() { return _tracks.length; }
 
-  return { reset, update, pruneStale, getBestSigns, getActiveCount, setMinSize, setMinHits };
+  // Libera las ventanas de identificación (tras identificar ya no hacen falta)
+  function releaseWindows() { for (const t of _tracks) t.idWin = null; }
+
+  return { reset, update, pruneStale, getBestSigns, getActiveCount, setMinSize, setMinHits, releaseWindows };
 })();

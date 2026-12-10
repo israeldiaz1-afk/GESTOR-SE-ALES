@@ -138,6 +138,10 @@ test('bbox en coordenadas completas, sourceW/H y recorte con margen 15 % (máx. 
   assert.strictEqual(s.sourceH, 1080);
   assert.strictEqual(s.crop.width, 208);
   assert.strictEqual(s.crop.height, 208);
+  // ventana de identificación 640×640 a resolución nativa, con la caja dentro
+  assert.strictEqual(s.idWin.width, 640);
+  assert.strictEqual(s.idWin.height, 640);
+  assert.deepStrictEqual(Array.from(s.idBox), [240, 240, 160, 160]);
   // bbox grande: lado mayor limitado a 384 conservando proporción
   SignTracker.reset();
   const big = { bbox: [100, 50, 200, 100], score: 0.9 };
@@ -217,10 +221,12 @@ vm.runInContext('var window = this;', dctx);
 vm.runInContext(`
   var fastQueue = [];   // resolvers pendientes de FastDetector.detect
   var yoloCalls = 0;
+  var yoloNext = null;  // respuesta del identificador para la próxima llamada (si no, R-301 50 con 0,9)
   const FastDetector = { load: async () => {}, isAvailable: () => true,
     detect: () => new Promise(r => fastQueue.push(r)) };
   const YoloDetector = { load: async () => {}, isAvailable: () => true, isReady: () => true,
-    detect: async () => { yoloCalls++; return [{ label: 'forb_speed_over_50', score: 0.9, bbox: [0,0,10,10], classId: 1 }]; } };
+    detect: async () => { yoloCalls++; if (yoloNext) { const r = yoloNext; yoloNext = null; return r; }
+      return [{ label: 'forb_speed_over_50', score: 0.9, bbox: [0,0,10,10], classId: 1 }]; } };
   const ObjectDetector = { load: async () => {}, isReady: () => true, detect: () => [] };
 `, dctx);
 vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/detection/detector.js'), 'utf8'), dctx, { filename: 'js/detection/detector.js' });
@@ -283,6 +289,27 @@ atest('identifySigns informa del avance y deja el código oficial', async () => 
   assert.deepStrictEqual(prog, ['0/2', '1/2', '2/2']);
   assert.strictEqual(out[0].codigo, 'R-301');
   assert.strictEqual(out[0].valor, 50);
+});
+
+atest('identifySigns con ventana: solo cuenta la detección que cubre la señal', async () => {
+  const win = fakeCanvas(); win.width = 640; win.height = 640;
+  vm.runInContext(`yoloNext = [
+    { label: 'prio_stop', score: 0.95, bbox: [500, 500, 60, 60], classId: 40 },
+    { label: 'prio_give_way', score: 0.7, bbox: [298, 302, 44, 40], classId: 38 }]`, dctx);
+  const out = await D.identifySigns([{ id: 1, crop: fakeCanvas(), idWin: win, idBox: [300, 300, 40, 40] }]);
+  assert.strictEqual(out[0].codigo, 'R-1');
+  assert.strictEqual(out[0].idWin, null, 'la ventana se libera tras identificar');
+});
+
+atest('identifySigns con score < 0,5: sin código, para revisar y con sugerencia', async () => {
+  const win = fakeCanvas(); win.width = 640; win.height = 640;
+  vm.runInContext(`yoloNext = [{ label: 'forb_speed_over_30', score: 0.42, bbox: [300, 300, 40, 40], classId: 8 }]`, dctx);
+  const out = await D.identifySigns([{ id: 1, crop: fakeCanvas(), idWin: win, idBox: [300, 300, 40, 40], signType: 'SEÑAL' }]);
+  assert.strictEqual(out[0].codigo, null);
+  assert.strictEqual(out[0].revisar, true);
+  assert.strictEqual(out[0].signType, 'SEÑAL');
+  assert.strictEqual(out[0].modelLabel, 'forb_speed_over_30');
+  assert.ok(out[0].etiqueta.includes('¿'));
 });
 
 (async () => {

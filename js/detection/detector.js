@@ -134,6 +134,18 @@ const Detector = (() => {
   // y las pasa por el modelo de 55 clases para saber QUÉ señal es cada una.
   // signs: array de getBestSigns() del tracker (cada uno con .crop).
   // onProgress(hechas, total) permite mostrar el avance en pantalla.
+  // Score mínimo para asignar código; por debajo la señal queda sin código y para revisar,
+  // con la etiqueta del modelo solo como sugerencia. Mejor sin código que con uno erróneo.
+  const ID_MIN_SCORE = 0.5;
+  const ID_MIN_OVERLAP = 0.3; // fracción de la caja de la señal cubierta por la detección
+
+  function _overlap(d, box) {
+    const [x, y, w, h] = d, [bx, by, bw, bh] = box;
+    const ix = Math.max(0, Math.min(x + w, bx + bw) - Math.max(x, bx));
+    const iy = Math.max(0, Math.min(y + h, by + bh) - Math.max(y, by));
+    return bw * bh > 0 ? (ix * iy) / (bw * bh) : 0;
+  }
+
   async function identifySigns(signs, onProgress) {
     if (!_useYolo) return signs; // sin identificador, devolver tal cual
     const out = [];
@@ -141,30 +153,44 @@ const Detector = (() => {
       if (onProgress) { try { onProgress(out.length, signs.length); } catch {} }
       let identified = { ...s };
       try {
-        if (s.crop && s.crop.width) {
-          // Pasar el recorte por el modelo de 55 clases
-          const raw = await YoloDetector.detect(s.crop, 0.25, 0.45);
+        // Preferir la ventana a resolución nativa (con contexto); si no hay, el recorte
+        const useWin = s.idWin && s.idWin.width && s.idBox;
+        const src = useWin ? s.idWin : s.crop;
+        if (src && src.width) {
+          let raw = await YoloDetector.detect(src, 0.25, 0.45);
+          // En la ventana puede haber otras señales: solo las que cubren la caja de esta
+          if (useWin) raw = raw.filter(d => _overlap(d.bbox, s.idBox) > ID_MIN_OVERLAP);
           if (raw.length > 0) {
-            // Quedarse con la detección de mayor score
             raw.sort((a,b) => b.score - a.score);
             const mapped = ClassMapper.map(raw[0]);
-            identified.signType   = mapped.signType;
-            identified.category   = mapped.category;
-            identified.color      = mapped.color;
-            identified.label      = mapped.label;
-            identified.codigo     = mapped.codigo;
-            identified.valor      = mapped.valor;
-            identified.etiqueta   = mapped.etiqueta;
             identified.modelLabel = mapped.modelLabel;
-            identified.revisar    = mapped.revisar;
             identified.confidence = raw[0].score;
-            identified.pendingId  = false;
+            if (raw[0].score >= ID_MIN_SCORE) {
+              identified.signType   = mapped.signType;
+              identified.category   = mapped.category;
+              identified.color      = mapped.color;
+              identified.label      = mapped.label;
+              identified.codigo     = mapped.codigo;
+              identified.valor      = mapped.valor;
+              identified.etiqueta   = mapped.etiqueta;
+              identified.revisar    = mapped.revisar;
+              identified.pendingId  = false;
+            } else {
+              identified.codigo   = null;
+              identified.valor    = null;
+              identified.etiqueta = `Sin identificar (¿${mapped.etiqueta}?)`;
+              identified.revisar  = true;
+            }
           }
         }
       } catch(e) { Logger.warn('identify:', e); }
+      // La ventana ya no hace falta: liberar memoria
+      identified.idWin = null;
+      if (s.idWin) s.idWin = null;
       out.push(identified);
     }
     if (onProgress) { try { onProgress(out.length, signs.length); } catch {} }
+    try { SignTracker.releaseWindows(); } catch {}
     return out;
   }
 
