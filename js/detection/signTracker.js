@@ -23,7 +23,19 @@ const SignTracker = (() => {
 
   const TRACK_TTL = 1500;     // ms: solo los tracks vistos hace menos de esto reciben detecciones
   const IOU_MIN = 0.1;        // IoU mínimo caja predicha vs detección
-  const DIST_MAX = 0.12;      // alternativa: distancia de centros normalizada máxima
+  const DIST_MAX = 0.12;      // alternativa: distancia de centros normalizada mínima admitida
+  // Puerta de asociación que crece con el tiempo transcurrido y con el tamaño de la señal.
+  // A 2-3 fps (A56) una señal en fachada cruza media imagen entre dos inferencias: con una
+  // distancia fija de 0,12 se partía en pistas de 1 aparición y se descartaba entera.
+  //   puerta = max(DIST_MAX, SIZE_K·lado) + V·dt   (dt en s, limitada a GATE_MAX)
+  // V es la velocidad de imagen que se admite sin error de predicción: alta si la pista
+  // aún no tiene velocidad estimada (1 aparición), baja si ya la tiene (la predicción
+  // absorbe el movimiento y solo hay que tolerar aceleraciones).
+  const SIZE_K = 1.5;         // la puerta nunca es menor que 1,5 veces el lado de la caja
+  const V_NEW = 0.8;          // ancho de imagen por segundo admitido sin velocidad estimada
+  const V_TRACK = 0.3;        // ídem con velocidad estimada
+  const GATE_MAX = 0.4;       // tope de la puerta (fracción de la imagen)
+  const SIZE_RATIO = 2.5;     // el lado no puede crecer ni encoger más que esto entre apariciones
   const HIST_N = 4;           // apariciones recientes para estimar la velocidad
   const MAX_CROP_SIDE = 384;  // lado mayor máximo del recorte guardado (px)
   const CROP_MARGIN = 0.15;   // margen por cada lado respecto al bbox
@@ -115,23 +127,36 @@ const SignTracker = (() => {
         if (iou >= IOU_MIN) {
           score = iou;
         } else {
-          const dist = Math.hypot(p.cx - d.cx, p.cy - d.cy);
-          if (dist < DIST_MAX) score = 0.1 * (1 - dist / DIST_MAX) * 0.999; // siempre < IOU_MIN
+          const last = t.hist[t.hist.length - 1];
+          const side = Math.max(last.w, last.h);
+          const dSide = Math.max(d.norm[2], d.norm[3]);
+          const ratio = side > 0 ? dSide / side : 1;
+          if (ratio <= SIZE_RATIO && ratio >= 1 / SIZE_RATIO) {
+            const dt = Math.max(0, Math.min(now - last.t, TRACK_TTL)) / 1000;
+            const v = t.hist.length >= 2 ? V_TRACK : V_NEW;
+            const gate = Math.min(GATE_MAX, Math.max(DIST_MAX, SIZE_K * side) + v * dt);
+            const dist = Math.hypot(p.cx - d.cx, p.cy - d.cy);
+            if (dist < gate) { score = 0.1 * (1 - dist / gate) * 0.999; pairs.push({ t, di, score, dist }); }
+          }
+          continue;
         }
         if (score >= 0) pairs.push({ t, di, score });
       }
     }
 
-    // Asignación voraz por mejor coincidencia: una detección por track y frame
-    pairs.sort((a, b) => b.score - a.score);
+    // Asignación: primero las coincidencias por solape (IoU), de forma voraz; después las
+    // de distancia, buscando la combinación con más parejas y menor distancia total. Con la
+    // puerta amplia, el voraz podía cruzar dos señales que se mueven juntas.
     const usedT = new Set(), usedD = new Set();
     const assigned = new Map(); // di → track
+    pairs.sort((a, b) => b.score - a.score);
     for (const p of pairs) {
-      if (usedT.has(p.t) || usedD.has(p.di)) continue;
+      if (p.score < IOU_MIN || usedT.has(p.t) || usedD.has(p.di)) continue;
       usedT.add(p.t); usedD.add(p.di);
       assigned.set(p.di, p.t);
     }
-
+    const rest = pairs.filter(p => p.score < IOU_MIN && !usedT.has(p.t) && !usedD.has(p.di));
+    for (const [di, t] of _bestMatching(rest)) assigned.set(di, t);
     for (let di = 0; di < dets.length; di++) {
       const { det, norm, cx, cy } = dets[di];
       const quality = _computeQuality(det, frameCanvas, frameW, frameH);
@@ -167,6 +192,44 @@ const SignTracker = (() => {
         _tracks.push(t);
       }
     }
+  }
+
+  // Emparejamiento detección↔pista por distancia: máximo número de parejas y, a igualdad,
+  // menor distancia total. Búsqueda exhaustiva si hay pocas parejas candidatas (lo normal);
+  // si hay muchas, voraz por distancia.
+  function _bestMatching(rest) {
+    const out = new Map();
+    if (rest.length === 0) return out;
+    const byD = new Map();
+    for (const p of rest) { if (!byD.has(p.di)) byD.set(p.di, []); byD.get(p.di).push(p); }
+    const ds = [...byD.keys()];
+    if (rest.length > 24 || ds.length > 8) {
+      const usedT = new Set(), usedD = new Set();
+      for (const p of [...rest].sort((a, b) => a.dist - b.dist)) {
+        if (usedT.has(p.t) || usedD.has(p.di)) continue;
+        usedT.add(p.t); usedD.add(p.di); out.set(p.di, p.t);
+      }
+      return out;
+    }
+    let best = { n: -1, cost: Infinity, sel: [] };
+    const used = new Set(), sel = [];
+    const dfs = (i, n, cost) => {
+      if (n + (ds.length - i) < best.n) return;
+      if (i === ds.length) {
+        if (n > best.n || (n === best.n && cost < best.cost)) best = { n, cost, sel: [...sel] };
+        return;
+      }
+      for (const p of byD.get(ds[i])) {
+        if (used.has(p.t)) continue;
+        used.add(p.t); sel.push(p);
+        dfs(i + 1, n + 1, cost + p.dist);
+        sel.pop(); used.delete(p.t);
+      }
+      dfs(i + 1, n, cost); // esta detección sin pareja
+    };
+    dfs(0, 0, 0);
+    for (const p of best.sel) out.set(p.di, p.t);
+    return out;
   }
 
   function _setBest(t, det, quality, bboxFull, full, fullW, fullH) {

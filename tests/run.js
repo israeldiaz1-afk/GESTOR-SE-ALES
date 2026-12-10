@@ -88,6 +88,34 @@ test('señal que cruza el encuadre de derecha a izquierda creciendo → 1 track 
   assert.strictEqual(best[0].timesDetected, 10);
 });
 
+test('a 3 fps, señal que cruza de 0,05 a 0,95 en 1,2 s → 1 track con 4 apariciones', () => {
+  SignTracker.reset();
+  for (let i = 0; i < 4; i++) feed([det(0.05 + 0.75 * (i * 0.333), 0.4, 0.06)], 1000 + i * 333);
+  assert.strictEqual(SignTracker.getActiveCount(), 1);
+  assert.strictEqual(SignTracker.getBestSigns()[0].timesDetected, 4);
+});
+
+test('a 3 fps, dos señales separadas 0,2 moviéndose en paralelo → 2 tracks sin cruzarse', () => {
+  SignTracker.reset();
+  // Tamaños distintos (0,05 y 0,08) para detectar un cruce: cada pista debe conservar el suyo
+  for (let i = 0; i < 4; i++) {
+    const x = 0.3 + 0.15 * i;
+    feed([det(x, 0.4, 0.05), det(x + 0.2, 0.4, 0.08)], 1000 + i * 333);
+  }
+  assert.strictEqual(SignTracker.getActiveCount(), 2);
+  const b = SignTracker.getBestSigns();
+  assert.ok(b.every(s => s.timesDetected === 4));
+  const ws = Array.from(b, s => Math.round(s.bbox[2])).sort((p, q) => p - q);
+  assert.deepStrictEqual(ws, [96, 154]);
+});
+
+test('a 3 fps, señal nueva que aparece donde se fue otra mucho más grande → 2 tracks', () => {
+  SignTracker.reset();
+  for (let i = 0; i < 3; i++) feed([det(0.8, 0.4, 0.2)], 1000 + i * 333);
+  feed([det(0.6, 0.4, 0.04)], 2000);
+  assert.strictEqual(SignTracker.getActiveCount(), 2);
+});
+
 test('dos señales simultáneas en lados opuestos → 2 tracks', () => {
   SignTracker.reset();
   for (let i = 0; i < 5; i++) feed([det(0.15, 0.5, 0.08), det(0.85, 0.5, 0.08)], 100 + i * 100);
