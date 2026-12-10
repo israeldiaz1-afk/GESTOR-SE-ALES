@@ -1,6 +1,6 @@
 'use strict';
 const APP_CONFIG = {
-  version:'2.8.0',region:'ES',dbName:'roadsign_db',dbVersion:3,
+  version:'2.9.0',region:'ES',dbName:'roadsign_db',dbVersion:3,
   detection:{cocoConfidence:0.45,maxDetectionsPerFrame:8,videoFPS:6,nmsThreshold:0.4,minSignPixels:40},
   cocoSignClasses:['stop sign','traffic light','parking meter'],
   camera:{facingMode:'environment',idealWidth:1280,idealHeight:720},
