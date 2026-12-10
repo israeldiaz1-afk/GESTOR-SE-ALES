@@ -22,6 +22,12 @@ const Toast = {
   },
 };
 
+// Escapa texto del usuario antes de insertarlo con innerHTML
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+}
+
 // ── Perfiles ──
 const Profile = {
   _KEY: 'rs_profiles',
@@ -63,15 +69,43 @@ const App = {
   photoDets:  [],
   // Canvas del cámara para modo foto
   _photoCamStream: null,
+  _geoUnsub: null,   // baja del oyente de GPS del modo vídeo
+  _wakeLock: null,   // Wake Lock de pantalla mientras el modo vídeo está activo
 };
+
+// ── Wake Lock (mantener la pantalla encendida en vídeo) ──
+async function _acquireWakeLock() {
+  try {
+    if (!navigator.wakeLock || App._wakeLock) return;
+    App._wakeLock = await navigator.wakeLock.request('screen');
+    App._wakeLock.addEventListener('release', () => { App._wakeLock = null; });
+  } catch (e) { App._wakeLock = null; }
+}
+function _releaseWakeLock() {
+  try {
+    const wl = App._wakeLock;
+    App._wakeLock = null;
+    if (wl) wl.release().catch(() => {});
+  } catch (e) {}
+}
+// El navegador libera el bloqueo al ocultar la página: volver a pedirlo si seguimos en vídeo
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && App.videoActive) _acquireWakeLock();
+});
 
 /* ══════════════════════════════
    BOOT
    ══════════════════════════════ */
 async function boot() {
+  // Versión visible (una sola fuente: APP_CONFIG.version)
+  _setTxt('splash-version', `v${APP_CONFIG.version} · España`);
+  _setTxt('settings-version', APP_CONFIG.version);
   Screens.init();
   const prog   = p  => { const el=document.getElementById('splash-progress'); if(el) el.style.width=p+'%'; };
   const status = s  => { const el=document.getElementById('splash-status');   if(el) el.textContent=s; };
+
+  // Pedir almacenamiento persistente (evita que el navegador borre la BD en falta de espacio)
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
 
   prog(10); status('Base de datos…');
   try { await DB.init(); } catch(e) { console.warn('DB init failed:', e); }
@@ -179,8 +213,8 @@ function _renderProfiles() {
     <div class="eval-card">
       <div class="eval-card-icon" style="background:rgba(245,197,24,.12)">👤</div>
       <div class="eval-card-body">
-        <div class="eval-card-title">${p.name}${p.id===active?.id?' <span class="profile-badge">ACTIVO</span>':''}</div>
-        <div class="eval-card-meta">${[p.org,p.email].filter(Boolean).join(' · ')}</div>
+        <div class="eval-card-title">${escapeHtml(p.name)}${p.id===active?.id?' <span class="profile-badge">ACTIVO</span>':''}</div>
+        <div class="eval-card-meta">${escapeHtml([p.org,p.email].filter(Boolean).join(' · '))}</div>
       </div>
       <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
         <button class="btn-text-accent" onclick="Profile.setActive('${p.id}');_renderProfiles();_applyProfile();Toast.show('Perfil activado','success')">Activar</button>
@@ -196,6 +230,13 @@ function _renderProfiles() {
 async function _startVideo() {
   Screens.show('video');
   DetectionUI.clearAccumulated();
+  App._evaluating = false;
+  _hide('video-identify-overlay');
+  _hide('modal-video-exit');
+  const evBtn = document.getElementById('btn-video-evaluate');
+  if (evBtn) evBtn.disabled = true;
+  _setTxt('video-detection-count', '0');
+  _setTxt('evaluate-count-badge', '0');
 
   const videoEl  = document.getElementById('video-feed');
   const canvasEl = document.getElementById('detection-canvas');
@@ -209,17 +250,22 @@ async function _startVideo() {
   }
 
   App.videoActive = true;
+  _acquireWakeLock();
 
   // Registrar callback para parar cámara al salir
-  Screens.onLeave(() => _stopVideo());
+  Screens.onLeave(() => { Screens.setBackGuard(null); _stopVideo(); });
+  // Botón atrás de Android: no perder en silencio las señales detectadas
+  Screens.setBackGuard(() => _guardVideoExit());
 
   // GPS
-  Geo.onUpdate(pos => _setTxt('gps-text', Geo.formatCoords(pos)));
+  // Registrar el oyente una sola vez (no acumular uno por cada entrada al modo vídeo)
+  if (!App._geoUnsub) App._geoUnsub = Geo.onUpdate(pos => _setTxt('gps-text', Geo.formatCoords(pos)));
   const pos = Geo.getPos();
   if (pos) _setTxt('gps-text', Geo.formatCoords(pos));
 
   // Callback de detección (función nombrada para reusar en pausa)
   const onDetections = dets => {
+    if (App._evaluating) return; // la grabación ya se detuvo para evaluar
     if (dets.length > 0) DetectionUI.accumulate(dets);
     DetectionUI.drawDetections(canvasEl, dets);
 
@@ -239,28 +285,66 @@ async function _startVideo() {
     if (ms && SignTracker.setMinSize) SignTracker.setMinSize(parseFloat(ms));
   } catch {}
 
-  Detector.startLoop(videoEl, onDetections);
+  Detector.startLoop(videoEl, onDetections, { reset: true });
 
-  // Pausa (FIX: sin arguments.callee, usa la función nombrada)
+  // Pausa: congela la imagen y la detección, y CONSERVA las señales ya seguidas
   let paused = false;
+  const setPauseIcon = () => {
+    const ip = document.getElementById('icon-pause');
+    const ipl = document.getElementById('icon-play');
+    if (ip)  ip.style.display  = paused ? 'none' : 'block';
+    if (ipl) ipl.style.display = paused ? 'block' : 'none';
+  };
+  setPauseIcon();
   const pauseBtn = document.getElementById('btn-video-pause');
   if (pauseBtn) {
     pauseBtn.onclick = () => {
+      if (App._evaluating) return;
       paused = !paused;
-      const ip = document.getElementById('icon-pause');
-      const ipl = document.getElementById('icon-play');
-      if (ip)  ip.style.display  = paused ? 'none' : 'block';
-      if (ipl) ipl.style.display = paused ? 'block' : 'none';
-      if (paused) Detector.stopLoop();
-      else Detector.startLoop(videoEl, onDetections);
+      setPauseIcon();
+      if (paused) {
+        Detector.stopLoop();
+        try { videoEl.pause(); } catch {}
+      } else {
+        videoEl.play().catch(() => {});
+        Detector.startLoop(videoEl, onDetections, { reset: false });
+      }
     };
   }
+}
+
+// Salir del modo vídeo. Si hay señales detectadas sin evaluar, pregunta antes.
+function _leaveVideo() {
+  if (_guardVideoExit()) return;
+  _exitVideoToHome();
+}
+
+function _exitVideoToHome() {
+  _hide('modal-video-exit');
+  Screens.setBackGuard(null);
+  _stopVideo();
+  Screens.show('home', false);
+  _refreshHome();
+}
+
+// Devuelve true si hay que quedarse en el vídeo (señales pendientes o identificando)
+function _guardVideoExit() {
+  if (App._evaluating) return true;
+  const n = Detector.getBestSigns().length;
+  if (n === 0) return false;
+  const modal = document.getElementById('modal-video-exit');
+  // Segunda pulsación de atrás con el aviso abierto: descartar y salir
+  if (modal && modal.style.display !== 'none') { _hide('modal-video-exit'); return false; }
+  _setTxt('video-exit-text', `Hay ${n} ${n === 1 ? 'señal detectada' : 'señales detectadas'} sin evaluar. Si sales ahora se perderán.`);
+  _show('modal-video-exit');
+  return true;
 }
 
 function _stopVideo() {
   Detector.stopLoop();
   Camera.stop();
   App.videoActive = false;
+  _releaseWakeLock();
   const c = document.getElementById('detection-canvas');
   if (c) c.getContext('2d').clearRect(0,0,c.width,c.height);
 }
@@ -279,23 +363,41 @@ function _toggleSweep() {
 }
 
 async function _evalFromVideo() {
+  if (App._evaluating) return; // evitar dobles pulsaciones
+  App._evaluating = true;
+  _hide('modal-video-exit');
+  const btn = document.getElementById('btn-video-evaluate');
+  if (btn) btn.disabled = true;
+
+  // 1) Detener la grabación: bucle de detección y esperar a la inferencia en curso
   Detector.stopLoop();
+  await Detector.whenIdle();
 
   const v = document.getElementById('video-feed');
   const snap = document.createElement('canvas');
   snap.width  = v.videoWidth  || 640;
   snap.height = v.videoHeight || 480;
-  snap.getContext('2d').drawImage(v, 0, 0);
+  try { snap.getContext('2d').drawImage(v, 0, 0); } catch {}
 
   // Usar las MEJORES imágenes capturadas durante el vídeo (tracker)
   let best = Detector.getBestSigns();
 
+  // Apagar la cámara ya: la identificación puede tardar varios segundos por señal
+  _stopVideo();
+
   if (best.length > 0) {
     // FASE DE IDENTIFICACIÓN: pasar cada mejor imagen por el modelo de 55
     // clases para saber QUÉ señal es (en vídeo solo se detectó que HABÍA señal).
-    Toast.show(`Identificando ${best.length} señales…`, 'info');
+    const total = best.length;
+    _show('video-identify-overlay', 'flex');
+    const onProgress = (done, n) => {
+      _setTxt('video-identify-text', `Identificando señal ${Math.min(done + 1, n)} de ${n}…`);
+      const bar = document.getElementById('video-identify-progress');
+      if (bar) bar.style.width = `${Math.round(100 * done / n)}%`;
+    };
+    onProgress(0, total);
     try {
-      best = await Detector.identifySigns(best);
+      best = await Detector.identifySigns(best, onProgress);
     } catch(e) { console.warn('identify error:', e); }
 
     const dets = best.map(s => ({
@@ -304,8 +406,13 @@ async function _evalFromVideo() {
       category: s.category,
       confidence: s.confidence,
       bbox: s.bbox,
-      sourceW: snap.width,
-      sourceH: snap.height,
+      // Dimensiones del frame del que salió cada señal (no las del snap)
+      sourceW: s.sourceW || snap.width,
+      sourceH: s.sourceH || snap.height,
+      classId: s.classId,
+      label: s.label,
+      codigo: s.codigo, valor: s.valor, etiqueta: s.etiqueta,
+      modelLabel: s.modelLabel, revisar: s.revisar,
       dominantColor: s.color,
       color: s.color,
       isHorizontal: s.isHorizontal,
@@ -315,11 +422,25 @@ async function _evalFromVideo() {
       ts: s.ts,
       gps: s.gps,
     }));
-    EvaluationUI.startSession(dets, snap, 'video');
+    _goEvaluate(dets, snap);
   } else {
     // Sin detecciones: evaluación manual sobre el último frame
-    EvaluationUI.startSession([_manualDet(snap)], snap, 'video');
+    _goEvaluate([_manualDet(snap)], snap);
   }
+}
+
+function _goEvaluate(dets, snap) {
+  Screens.setBackGuard(null);
+  try {
+    EvaluationUI.startSession(dets, snap, 'video');
+  } catch(e) {
+    Logger.error('startSession vídeo:', e);
+    Toast.show('No se pudo abrir la evaluación: ' + e.message, 'error', 5000);
+  }
+  _hide('video-identify-overlay');
+  App._evaluating = false;
+  // Si por un error no se cambió de pantalla, volver al inicio en vez de dejar el vídeo congelado
+  if (Screens.getCurrent() === 'video') { Screens.show('home', false); _refreshHome(); }
 }
 
 function _manualDet(canvas) {
@@ -583,7 +704,9 @@ function _bindEvents() {
   });
 
   // Vídeo
-  q('btn-video-back')?.addEventListener('click', () => { _stopVideo(); Screens.show('home',false); _refreshHome(); });
+  q('btn-video-back')?.addEventListener('click', _leaveVideo);
+  q('btn-video-exit-discard')?.addEventListener('click', _exitVideoToHome);
+  q('btn-video-exit-evaluate')?.addEventListener('click', _evalFromVideo);
   q('btn-video-flip')?.addEventListener('click', () => Camera.flip().catch(e=>Toast.show(e.message,'error')));
   q('btn-video-sweep')?.addEventListener('click', _toggleSweep);
   q('btn-video-evaluate')?.addEventListener('click', _evalFromVideo);
@@ -679,6 +802,17 @@ function _hide(id)        { const el=typeof id==='string'?document.getElementByI
 // ── Service Worker ──
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
+    // Cuando un service worker nuevo toma el control (nueva versión publicada),
+    // recargar para usarla, salvo si se está grabando o evaluando.
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded) return;
+      const busy = App.videoActive || App._evaluating || Screens.getCurrent() === 'evaluation';
+      if (busy) { Toast.show('Nueva versión disponible: se aplicará al volver a abrir la app', 'info', 4000); return; }
+      reloaded = true;
+      location.reload();
+    });
     navigator.serviceWorker.register('./sw.js')
       .then(r => console.log('[SW] registered:', r.scope))
       .catch(e => console.warn('[SW] error:', e));

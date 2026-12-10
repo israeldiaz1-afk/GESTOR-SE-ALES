@@ -42,7 +42,7 @@ const FastDetector = (() => {
 
   async function _modelExists() {
     try { const r = await fetch(MODEL_URL, { method: 'HEAD' }); return r.ok; }
-    catch { return false; }
+    catch { return true; } // sin red: intentar cargarlo desde la caché
   }
 
   async function load(onProgress) {

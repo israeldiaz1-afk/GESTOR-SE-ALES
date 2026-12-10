@@ -17,7 +17,11 @@ const Geo = {
   },
   stop(){if(this._watchId)navigator.geolocation.clearWatch(this._watchId);},
   getPos(){return this._lastPos;},
-  onUpdate(fn){this._listeners.push(fn);},
+  onUpdate(fn){
+    this._listeners.push(fn);
+    // Devuelve la función para darse de baja
+    return ()=>{this._listeners=this._listeners.filter(f=>f!==fn);};
+  },
   formatCoords(pos){if(!pos)return '— sin GPS —';return `${pos.lat.toFixed(6)}, ${pos.lng.toFixed(6)}`;},
   formatForDisplay(pos){
     if(!pos)return '— GPS —';

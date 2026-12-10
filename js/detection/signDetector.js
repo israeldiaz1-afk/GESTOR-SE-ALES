@@ -7,15 +7,14 @@ const SignDetector = (() => {
     const isCirc=aspect>0.75&&aspect<1.35,isTri=aspect>0.85&&aspect<1.25;
     switch(color){
       case 'red':
-        if(isCirc){signType='R203';category='velocidad';confidence=Math.min(score+0.05,0.92);}
-        else if(isTri){signType='R2';category='prioridad';confidence=Math.min(score+0.08,0.92);}
-        else{signType='R100';category='prohibicion';confidence=score*0.85;}
+        // Sin red neuronal no se puede saber qué señal es: UNKNOWN (no se inventan códigos)
+        signType='UNKNOWN';category='prohibicion';confidence=isCirc?Math.min(score+0.05,0.92):score*0.85;
         break;
       case 'blue':
-        if(isCirc){signType='M501';category='obligacion';confidence=score*0.88;}
-        else{signType='S10';category='informacion';confidence=score*0.85;}
+        if(isCirc){signType='UNKNOWN';category='obligacion';confidence=score*0.88;}
+        else{signType='UNKNOWN';category='informacion';confidence=score*0.85;}
         break;
-      case 'yellow': signType='P18';category='peligro';confidence=score*0.87;break;
+      case 'yellow': signType='UNKNOWN';category='peligro';confidence=score*0.87;break;
       case 'white':  signType='H_PASO';category='horizontal';confidence=score*0.80;break;
       default: signType='UNKNOWN';category='desconocido';confidence=0.45;
     }

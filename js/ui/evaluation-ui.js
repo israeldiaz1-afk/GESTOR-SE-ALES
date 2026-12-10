@@ -13,6 +13,8 @@ const EvaluationUI = (() => {
     _mode   = mode || 'video';
     _t0     = Date.now();
     _ok = _ko = _idx = 0;
+    // Tipo propuesto por la IA (se conserva aunque el usuario lo corrija)
+    for (const d of _dets) { if (d.aiSignType === undefined) d.aiSignType = d.signType; }
 
     _proposals = _dets.map(d => {
       try { return EvaluationEngine.propose(d, _srcCanvas); }
@@ -52,13 +54,12 @@ const EvaluationUI = (() => {
       try { thumb.getContext('2d').drawImage(det.crop, 0, 0); } catch(e) {}
       // Al tocar la miniatura, abrir el visor con zoom y paneo
       thumb.onclick = () => {
-        const label = (SIGN_CATALOG[det.signType]?.label || det.signType || 'Señal');
-        ImageViewer.open(det.crop, label);
+        ImageViewer.open(det.crop, _typeText(det));
       };
     }
 
     // Info
-    _set('eval-signal-type', det.signType || 'UNKNOWN');
+    _set('eval-signal-type', _typeText(det));
     _set('eval-confidence',  `${prop.confidence || 0}%`);
     _set('eval-type-tag',    det.isHorizontal ? 'HORIZONTAL' : 'VERTICAL');
     _set('eval-location',    Geo.formatForDisplay(det.gps));
@@ -84,6 +85,13 @@ const EvaluationUI = (() => {
 
     // Parámetros
     _renderParams(vals, prop.values);
+  }
+
+  // Texto del tipo para la tarjeta: "R-301 · Velocidad máxima 50 km/h"
+  function _typeText(det) {
+    const info = SIGN_CATALOG[det.signType];
+    const name = info?.label || det.etiqueta || det.signType || 'UNKNOWN';
+    return det.codigo ? `${det.codigo} · ${name}` : name;
   }
 
   function _gauge(rating) {
@@ -136,10 +144,12 @@ const EvaluationUI = (() => {
       const record  = _buildRecord(det, prop, uv, changed ? 'edited' : 'accepted');
       try {
         const id = await DB.saveEvaluation(record);
-        if (det.crop) {
-          det.crop.toBlob(b => { if (b) DB.saveCropImage(id, b); }, 'image/jpeg', 0.8);
-        }
+        _saveCrop(id, det);
         await EvaluationEngine.recordValidation(det, prop.values, uv, !changed);
+        // Corrección de tipo: evento de aprendizaje {kind:'type', from, to}
+        if (det.aiSignType !== undefined && det.signType !== det.aiSignType) {
+          await DB.saveEvent({ kind:'type', from:det.aiSignType, to:det.signType, signType:det.signType, ts:Date.now() });
+        }
       } catch(dbErr) {
         console.warn('[EvalUI] DB save failed (continuing):', dbErr);
       }
@@ -157,13 +167,22 @@ const EvaluationUI = (() => {
       const det  = _dets[_idx];
       const prop = _proposals[_idx];
       const record = _buildRecord(det, prop, null, 'rejected');
-      try { await DB.saveEvaluation(record); } catch(e) { console.warn('[EvalUI] DB save failed:', e); }
+      try {
+        const id = await DB.saveEvaluation(record);
+        _saveCrop(id, det); // el recorte sirve de ejemplo de falso positivo
+      } catch(e) { console.warn('[EvalUI] DB save failed:', e); }
       _ko++;
       Toast.show('Rechazada', 'warning');
       _advance();
     } catch(e) {
       console.error('[EvalUI] reject error:', e);
       Toast.show('Error al rechazar', 'error');
+    }
+  }
+
+  function _saveCrop(id, det) {
+    if (det.crop && det.crop.toBlob) {
+      det.crop.toBlob(b => { if (b) DB.saveCropImage(id, b); }, 'image/jpeg', 0.8);
     }
   }
 
@@ -179,7 +198,11 @@ const EvaluationUI = (() => {
   function _buildRecord(det, prop, uv, status) {
     return {
       ts:           det.ts || Date.now(),
-      signType:     det.signType,
+      signType:     det.signType,        // tipo final (tras la corrección del usuario)
+      aiSignType:   det.aiSignType ?? det.signType,
+      codigo:       det.codigo ?? null,
+      valor:        det.valor ?? null,
+      modelLabel:   det.modelLabel ?? null,
       category:     det.category,
       isHorizontal: !!det.isHorizontal,
       bbox:         det.bbox,
@@ -211,6 +234,9 @@ const EvaluationUI = (() => {
     if (!body) return;
     body.innerHTML = '';
 
+    // Selector de tipo de señal (catálogo agrupado por categoría)
+    body.appendChild(_buildTypeSelect(_dets[_idx]));
+
     for (const param of PARAMS) {
       const cur = vals[param.id] ?? 3;
       const block = document.createElement('div');
@@ -231,6 +257,11 @@ const EvaluationUI = (() => {
       body.appendChild(block);
     }
 
+    body.onchange = e => {
+      if (e.target.id !== 'editor-type-select') return;
+      _changeType(e.target.value);
+    };
+
     body.onclick = e => {
       const btn = e.target.closest('.editor-option');
       if (!btn) return;
@@ -246,6 +277,62 @@ const EvaluationUI = (() => {
 
     _updateEditorRating();
     Screens.show('editor');
+  }
+
+  const _CAT_NAMES = {
+    prioridad:'Prioridad', prohibicion:'Prohibición', velocidad:'Velocidad',
+    peligro:'Peligro', obligacion:'Obligación', informacion:'Información',
+    horizontal:'Marcas viales', desconocido:'Otros',
+  };
+
+  function _buildTypeSelect(det) {
+    const wrap = document.createElement('div');
+    wrap.className = 'editor-param-block';
+    const groups = {};
+    for (const [key, info] of Object.entries(SIGN_CATALOG)) {
+      (groups[info.category] = groups[info.category] || []).push([key, info]);
+    }
+    // Tipo actual que no esté en el catálogo (ej. señal sin identificar): añadirlo
+    if (det.signType && !SIGN_CATALOG[det.signType]) {
+      (groups.desconocido = groups.desconocido || []).push([det.signType, { label: det.signType, codigo: null }]);
+    }
+    const sel = document.createElement('select');
+    sel.id = 'editor-type-select';
+    sel.style.cssText = 'width:100%;padding:10px;font-size:15px;border-radius:8px;';
+    for (const cat of Object.keys(_CAT_NAMES)) {
+      if (!groups[cat]) continue;
+      const og = document.createElement('optgroup');
+      og.label = _CAT_NAMES[cat];
+      for (const [key, info] of groups[cat]) {
+        const o = document.createElement('option');
+        o.value = key;
+        o.textContent = (info.codigo ? `${info.codigo} · ` : '') + info.label;
+        if (key === det.signType) o.selected = true;
+        og.appendChild(o);
+      }
+      sel.appendChild(og);
+    }
+    const lab = document.createElement('div');
+    lab.className = 'editor-param-header';
+    lab.innerHTML = '<span class="editor-param-icon">🪧</span><span class="editor-param-label">Tipo de señal</span>';
+    wrap.appendChild(lab);
+    wrap.appendChild(sel);
+    return wrap;
+  }
+
+  // Cambia el tipo de la detección actual y refresca la tarjeta
+  function _changeType(key) {
+    const det = _dets[_idx];
+    const info = SIGN_CATALOG[key];
+    if (!det || !info) return;
+    det.signType = key;
+    det.category = info.category;
+    det.codigo = info.codigo ?? null;
+    det.valor = info.valor ?? null;
+    det.etiqueta = info.label;
+    det.isHorizontal = info.category === 'horizontal';
+    det.pendingId = false;
+    _render();
   }
 
   function _updateEditorRating() {

@@ -3,7 +3,17 @@ const EvaluationEngine = (() => {
   function propose(detection, sourceCanvas){
     const {signType,category,bbox,confidence}=detection;
     const[x,y,w,h]=bbox;
-    const imgMetrics=sourceCanvas?_analyze(sourceCanvas,x,y,w,h):{};
+    // Con recorte (vídeo y foto) se analiza el recorte completo, que ya es la señal;
+    // el área relativa se calcula con el bbox respecto al frame de origen.
+    // Sin recorte: comportamiento anterior sobre el canvas fuente.
+    const crop=detection.crop&&detection.crop.width?detection.crop:null;
+    let imgMetrics;
+    if(crop){
+      imgMetrics=_analyze(crop,0,0,crop.width,crop.height);
+      if(detection.sourceW>0&&detection.sourceH>0) imgMetrics.bboxAreaRatio=(w*h)/(detection.sourceW*detection.sourceH);
+    }else{
+      imgMetrics=sourceCanvas?_analyze(sourceCanvas,x,y,w,h):{};
+    }
     const base=_baseProposals(signType,category,confidence);
     const withImg=_applyMetrics(base,imgMetrics);
     const final=Learning.adjustAll(signType,withImg);

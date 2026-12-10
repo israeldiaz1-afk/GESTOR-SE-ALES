@@ -10,11 +10,14 @@ const Detector = (() => {
   let _running = false, _loopId = null;
   let _fps = 0, _fcount = 0, _fts = 0;
   let _offscreen = null;
+  let _fullCanvas = null; // frame a resolución completa (reutilizable) para los recortes
   let _useYolo = false;
   let _useFast = false;  // detector rápido de 1 clase disponible
   let _sweepMode = false;
   let _mode = 'idle'; // 'video' | 'photo' | 'idle'
   let _busy = false;  // evita solapar inferencias asíncronas
+  let _gen = 0;       // generación del bucle: un bucle antiguo no sigue tras parar/reanudar
+  let _idleWaiters = []; // promesas que esperan a que termine la inferencia en curso
 
   async function init(onProgress) {
     // Cargar YOLO de 55 clases (identificador preciso)
@@ -81,6 +84,8 @@ const Detector = (() => {
       category: det.category,
       confidence: det.score,
       score: det.score,
+      codigo: det.codigo, valor: det.valor, etiqueta: det.etiqueta,
+      modelLabel: det.modelLabel, revisar: det.revisar,
       bbox: det.bbox,
       sourceW: canvas.width,
       sourceH: canvas.height,
@@ -128,44 +133,82 @@ const Detector = (() => {
   // IDENTIFICACIÓN para el procesado: toma las mejores imágenes capturadas
   // y las pasa por el modelo de 55 clases para saber QUÉ señal es cada una.
   // signs: array de getBestSigns() del tracker (cada uno con .crop).
-  async function identifySigns(signs) {
+  // onProgress(hechas, total) permite mostrar el avance en pantalla.
+  // Score mínimo para asignar código; por debajo la señal queda sin código y para revisar,
+  // con la etiqueta del modelo solo como sugerencia. Mejor sin código que con uno erróneo.
+  const ID_MIN_SCORE = 0.5;
+  const ID_MIN_OVERLAP = 0.3; // fracción de la caja de la señal cubierta por la detección
+
+  function _overlap(d, box) {
+    const [x, y, w, h] = d, [bx, by, bw, bh] = box;
+    const ix = Math.max(0, Math.min(x + w, bx + bw) - Math.max(x, bx));
+    const iy = Math.max(0, Math.min(y + h, by + bh) - Math.max(y, by));
+    return bw * bh > 0 ? (ix * iy) / (bw * bh) : 0;
+  }
+
+  async function identifySigns(signs, onProgress) {
     if (!_useYolo) return signs; // sin identificador, devolver tal cual
     const out = [];
     for (const s of signs) {
+      if (onProgress) { try { onProgress(out.length, signs.length); } catch {} }
       let identified = { ...s };
       try {
-        if (s.crop && s.crop.width) {
-          // Pasar el recorte por el modelo de 55 clases
-          const raw = await YoloDetector.detect(s.crop, 0.25, 0.45);
+        // Preferir la ventana a resolución nativa (con contexto); si no hay, el recorte
+        const useWin = s.idWin && s.idWin.width && s.idBox;
+        const src = useWin ? s.idWin : s.crop;
+        if (src && src.width) {
+          let raw = await YoloDetector.detect(src, 0.25, 0.45);
+          // En la ventana puede haber otras señales: solo las que cubren la caja de esta
+          if (useWin) raw = raw.filter(d => _overlap(d.bbox, s.idBox) > ID_MIN_OVERLAP);
           if (raw.length > 0) {
-            // Quedarse con la detección de mayor score
             raw.sort((a,b) => b.score - a.score);
             const mapped = ClassMapper.map(raw[0]);
-            identified.signType   = mapped.signType;
-            identified.category   = mapped.category;
-            identified.color      = mapped.color;
-            identified.label      = mapped.label;
+            identified.modelLabel = mapped.modelLabel;
             identified.confidence = raw[0].score;
-            identified.pendingId  = false;
+            if (raw[0].score >= ID_MIN_SCORE) {
+              identified.signType   = mapped.signType;
+              identified.category   = mapped.category;
+              identified.color      = mapped.color;
+              identified.label      = mapped.label;
+              identified.codigo     = mapped.codigo;
+              identified.valor      = mapped.valor;
+              identified.etiqueta   = mapped.etiqueta;
+              identified.revisar    = mapped.revisar;
+              identified.pendingId  = false;
+            } else {
+              identified.codigo   = null;
+              identified.valor    = null;
+              identified.etiqueta = `Sin identificar (¿${mapped.etiqueta}?)`;
+              identified.revisar  = true;
+            }
           }
         }
       } catch(e) { Logger.warn('identify:', e); }
+      // La ventana ya no hace falta: liberar memoria
+      identified.idWin = null;
+      if (s.idWin) s.idWin = null;
       out.push(identified);
     }
+    if (onProgress) { try { onProgress(out.length, signs.length); } catch {} }
+    try { SignTracker.releaseWindows(); } catch {}
     return out;
   }
 
   // Loop de detección en vídeo. onFrame(detections) para dibujar.
-  function startLoop(videoEl, onFrame) {
+  // opts.reset=false reanuda sin borrar las señales ya seguidas (pausa → seguir).
+  function startLoop(videoEl, onFrame, opts = {}) {
     stopLoop();
+    const gen = ++_gen;
     _running = true;
     _mode = 'video';
     _fts = performance.now();
     _fcount = 0;
-    SignTracker.reset();
+    if (opts.reset !== false) SignTracker.reset();
 
     if (!_offscreen) _offscreen = document.createElement('canvas');
+    if (!_fullCanvas) _fullCanvas = document.createElement('canvas');
     const offCtx = _offscreen.getContext('2d', { willReadFrequently: true });
+    const fullCtx = _fullCanvas.getContext('2d');
 
     // OPTIMIZACIÓN: resolución de análisis reducida en móvil.
     // No hace falta procesar el frame a resolución completa de la cámara;
@@ -180,29 +223,42 @@ const Detector = (() => {
     const MAX_INTERVAL = fastMode ? 800 : 2500;
     const REST_AFTER = fastMode ? 30 : (_useYolo ? 250 : 0);
 
+    // Diagnóstico (?debug): cada 5 s, tamaño efectivo que ve el detector, ms por inferencia y fps
+    const DEBUG = typeof location !== 'undefined' && String(location.search || '').includes('debug');
+    let dbgT = performance.now(), dbgN = 0, dbgMs = 0;
+
     const loop = async () => {
-      if (!_running) return;
+      if (!_running || gen !== _gen) return;
 
       if (!_busy && videoEl.readyState >= 2 && !videoEl.paused && videoEl.videoWidth > 0) {
         _busy = true;
         const t0 = performance.now();
         try {
           const vW = videoEl.videoWidth, vH = videoEl.videoHeight;
-          // Dibujar el frame a resolución reducida (mantiene aspect ratio)
+          // 1) Frame a resolución completa (de aquí salen los recortes de calidad)
+          if (_fullCanvas.width !== vW || _fullCanvas.height !== vH) {
+            _fullCanvas.width = vW; _fullCanvas.height = vH;
+          }
+          fullCtx.drawImage(videoEl, 0, 0, vW, vH);
+
+          // 2) Canvas reducido de análisis a partir del completo (mantiene aspect ratio)
           const scale = Math.min(ANALYSIS_W / vW, 1);
           const aW = Math.round(vW * scale);
           const aH = Math.round(vH * scale);
           if (_offscreen.width !== aW || _offscreen.height !== aH) {
             _offscreen.width = aW; _offscreen.height = aH;
           }
-          offCtx.drawImage(videoEl, 0, 0, vW, vH, 0, 0, aW, aH);
+          offCtx.drawImage(_fullCanvas, 0, 0, vW, vH, 0, 0, aW, aH);
 
           // En vídeo usamos el DETECTOR RÁPIDO (solo localiza, no clasifica)
           const dets = await detectFast(_offscreen);
 
+          // Si se paró el bucle durante la inferencia, descartar este fotograma
+          if (!_running || gen !== _gen) { _setIdle(); return; }
+
           // Alimentar el tracker (que guarda el mejor recorte solo cuando mejora)
           if (dets.length > 0) {
-            SignTracker.update(dets, _offscreen, aW, aH);
+            SignTracker.update(dets, _offscreen, aW, aH, _fullCanvas);
           }
 
           onFrame(dets);
@@ -215,6 +271,16 @@ const Detector = (() => {
             _fcount = 0; _fts = now;
           }
 
+          if (DEBUG) {
+            dbgN++; dbgMs += performance.now() - t0;
+            const nowD = performance.now();
+            if (nowD - dbgT >= 5000) {
+              const S = 480, k = Math.min(S / aW, S / aH);
+              Logger.info(`Vídeo: cámara ${vW}×${vH}, análisis ${aW}×${aH}, el detector ve ${Math.round(aW*k)}×${Math.round(aH*k)} de ${S}×${S} | ${Math.round(dbgMs / dbgN)} ms por fotograma | ${(dbgN * 1000 / (nowD - dbgT)).toFixed(1)} fps`);
+              dbgT = nowD; dbgN = 0; dbgMs = 0;
+            }
+          }
+
           // Ajuste adaptativo: el intervalo se basa en lo que tardó la inferencia
           // más un descanso fijo, para no encadenar inferencias sin respiro
           const elapsed = performance.now() - t0;
@@ -225,9 +291,10 @@ const Detector = (() => {
         } catch(e) {
           Logger.warn('loop:', e);
         }
-        _busy = false;
+        _setIdle();
       }
 
+      if (!_running || gen !== _gen) return;
       _loopId = setTimeout(loop, interval);
     };
 
@@ -240,15 +307,31 @@ const Detector = (() => {
     if (_loopId) { clearTimeout(_loopId); _loopId = null; }
   }
 
+  function _setIdle() {
+    _busy = false;
+    const w = _idleWaiters; _idleWaiters = [];
+    w.forEach(fn => fn());
+  }
+
+  // Resuelve cuando no queda ninguna inferencia del bucle en curso (máx. timeoutMs).
+  // Evita lanzar la identificación mientras el detector rápido sigue ocupando ONNX.
+  function whenIdle(timeoutMs = 5000) {
+    if (!_busy) return Promise.resolve();
+    return new Promise(res => {
+      const t = setTimeout(res, timeoutMs);
+      _idleWaiters.push(() => { clearTimeout(t); res(); });
+    });
+  }
+
   // Devuelve las mejores señales capturadas durante el vídeo
   function getBestSigns() {
-    return SignTracker.getBestSigns(1);
+    return SignTracker.getBestSigns(); // mínimo de apariciones por defecto del tracker
   }
 
   function getFPS() { return _fps; }
 
   return {
-    init, detectFrame, detectFast, identifySigns, startLoop, stopLoop,
+    init, detectFrame, detectFast, identifySigns, startLoop, stopLoop, whenIdle,
     getBestSigns, getFPS, isReady, getEngine, hasFastDetector,
     setSweepMode: (v) => { _sweepMode = v; },
   };

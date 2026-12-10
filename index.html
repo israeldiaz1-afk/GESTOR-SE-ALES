@@ -44,7 +44,7 @@
       <div class="loading-bar"><div class="loading-fill" id="splash-progress"></div></div>
       <p class="loading-status" id="splash-status">Iniciando sistema…</p>
     </div>
-    <div class="splash-version">v1.6 · España</div>
+    <div class="splash-version" id="splash-version">España</div>
   </div>
 </div>
 
@@ -197,6 +197,25 @@
     </button>
   </div>
   <div class="fps-counter" id="fps-counter">— fps</div>
+  <!-- Identificación en curso: la grabación ya está parada -->
+  <div id="video-identify-overlay" class="modal-overlay" style="display:none">
+    <div class="modal">
+      <h3>Grabación detenida</h3>
+      <p id="video-identify-text">Identificando señales…</p>
+      <div class="loading-bar" style="height:4px"><div class="loading-fill" id="video-identify-progress" style="width:0%"></div></div>
+    </div>
+  </div>
+  <!-- Salir con señales sin evaluar -->
+  <div id="modal-video-exit" class="modal-overlay" style="display:none">
+    <div class="modal">
+      <h3>Señales sin evaluar</h3>
+      <p id="video-exit-text">Si sales ahora se perderán las señales detectadas.</p>
+      <div class="modal-actions">
+        <button class="btn-secondary" id="btn-video-exit-discard">Descartar</button>
+        <button class="btn-primary" id="btn-video-exit-evaluate">Evaluar</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <!-- MODO FOTO -->
@@ -396,7 +415,7 @@
     </section>
     <section class="settings-section">
       <h3>Información</h3>
-      <div class="settings-info-row"><span>Versión</span><strong>1.0.0</strong></div>
+      <div class="settings-info-row"><span>Versión</span><strong id="settings-version">—</strong></div>
       <div class="settings-info-row"><span>Región</span><strong>España / Europa</strong></div>
     </section>
   </div>
@@ -445,6 +464,7 @@
 </div>
 
 <script src="js/utils/debugPanel.js"></script>
+<script src="js/catalog.js"></script>
 <script src="js/config.js"></script>
 <script src="js/utils/logger.js"></script>
 <script src="js/utils/geo.js"></script>
