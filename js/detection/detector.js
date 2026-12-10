@@ -223,6 +223,10 @@ const Detector = (() => {
     const MAX_INTERVAL = fastMode ? 800 : 2500;
     const REST_AFTER = fastMode ? 30 : (_useYolo ? 250 : 0);
 
+    // Diagnóstico (?debug): cada 5 s, tamaño efectivo que ve el detector, ms por inferencia y fps
+    const DEBUG = typeof location !== 'undefined' && String(location.search || '').includes('debug');
+    let dbgT = performance.now(), dbgN = 0, dbgMs = 0;
+
     const loop = async () => {
       if (!_running || gen !== _gen) return;
 
@@ -265,6 +269,16 @@ const Detector = (() => {
           if (now - _fts >= 1000) {
             _fps = Math.round(_fcount * 1000 / (now - _fts));
             _fcount = 0; _fts = now;
+          }
+
+          if (DEBUG) {
+            dbgN++; dbgMs += performance.now() - t0;
+            const nowD = performance.now();
+            if (nowD - dbgT >= 5000) {
+              const S = 480, k = Math.min(S / aW, S / aH);
+              Logger.info(`Vídeo: cámara ${vW}×${vH}, análisis ${aW}×${aH}, el detector ve ${Math.round(aW*k)}×${Math.round(aH*k)} de ${S}×${S} | ${Math.round(dbgMs / dbgN)} ms por fotograma | ${(dbgN * 1000 / (nowD - dbgT)).toFixed(1)} fps`);
+              dbgT = nowD; dbgN = 0; dbgMs = 0;
+            }
           }
 
           // Ajuste adaptativo: el intervalo se basa en lo que tardó la inferencia
