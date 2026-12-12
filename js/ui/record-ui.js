@@ -315,7 +315,7 @@ const RecordUI = (() => {
       const pct = p.dur ? Math.min(100, 100 * p.t / p.dur) : 0;
       $('process-progress').style.width = `${pct.toFixed(1)}%`;
       const left = p.t > 1 ? p.wallS * (p.dur - p.t) / p.t : null;
-      _setTxt('process-status', `${RouteLog.formatDuration(p.t)} de ${RouteLog.formatDuration(p.dur)} · ${p.signs} señales` +
+      _setTxt('process-status', `${RouteLog.formatDuration(p.t)} de ${RouteLog.formatDuration(p.dur)} · ${p.signs} posibles señales` +
         (left !== null ? ` · quedan unos ${Math.max(1, Math.round(left / 60))} min` : ''));
     };
     const onIdentify = (done, n) => {
@@ -341,7 +341,7 @@ const RecordUI = (() => {
     Logger.info(`Procesado ${id}: ${st.samples} análisis, ${Math.round(st.msPerSample)} ms cada uno, ${st.tiles} teselas, ${(st.wallS / 60).toFixed(1)} min + identificación ${Math.round(st.idS)} s`);
     try {
       await RouteStore.updateMeta(id, { estado: 'procesado', procesado: {
-        fecha: Date.now(), senales: res.signs.length, version: APP_CONFIG.version,
+        fecha: Date.now(), senales: res.signs.length, luces: st.lights || 0, version: APP_CONFIG.version,
         minutos: +((st.wallS + (st.idS || 0)) / 60).toFixed(1), analisis: st.samples, msPorAnalisis: Math.round(st.msPerSample) } });
     } catch (e) { Logger.warn('updateMeta:', e); }
 
@@ -360,6 +360,7 @@ const RecordUI = (() => {
       ts: (meta.t0 || meta.inicio || Date.now()) + Math.round(s.tVideo * 1000),
       gps: s.gps, recorrido: id, tVideo: +s.tVideo.toFixed(2),
     }));
+    Toast.show(`${dets.length} señales para revisar` + (st.lights ? ` (${st.lights} luces de coche o semáforo descartadas)` : ''), 'info', 5000);
     const snap = dets[0].crop || document.createElement('canvas');
     try { EvaluationUI.startSession(dets, snap, 'video'); }
     catch (e) { Toast.show(`No se pudo abrir la evaluación: ${e.message}`, 'error', 5000); Screens.show('routes', false); renderList(); }
