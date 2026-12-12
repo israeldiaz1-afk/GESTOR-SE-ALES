@@ -62,7 +62,7 @@ const EvaluationUI = (() => {
     _set('eval-signal-type', _typeText(det));
     _set('eval-confidence',  `${prop.confidence || 0}%`);
     _set('eval-type-tag',    det.isHorizontal ? 'HORIZONTAL' : 'VERTICAL');
-    _set('eval-location',    Geo.formatForDisplay(det.gps));
+    _set('eval-location',    Geo.formatForDisplay(det.gps) + (det.gps?.aprox ? ' · vehículo, aprox.' : ''));
     // Ubicación tocable: abre Google Maps en las coordenadas
     const locEl = document.getElementById('eval-location');
     if (locEl) {
@@ -209,6 +209,10 @@ const EvaluationUI = (() => {
       lat:          det.gps?.lat || null,
       lng:          det.gps?.lng || null,
       accuracy:     det.gps?.acc || null,
+      // Recorrido procesado: posición del VEHÍCULO interpolada en el mejor fotograma (aproximada)
+      posAprox:     det.gps?.aprox ? true : undefined,
+      recorrido:    det.recorrido ?? undefined,
+      tVideo:       det.tVideo ?? undefined,
       aiValues:     prop.values,
       aiRating:     prop.rating,
       userValues:   uv || null,

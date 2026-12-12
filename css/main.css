@@ -600,3 +600,12 @@ img, video, canvas { display: block; max-width: 100%; }
 .route-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .btn-secondary.btn-small { font-size: 13px; padding: 8px 12px; }
 .btn-secondary.btn-danger-text { color: var(--color-stop); }
+.process-body { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.process-preview { position: relative; align-self: center; height: 46vh; aspect-ratio: 9 / 16; background: #000; border-radius: var(--r-md); overflow: hidden; }
+.process-preview video, .process-preview canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.process-title { font-family: var(--font-display); font-size: 16px; color: var(--text-primary); }
+.process-status { font-size: 14px; color: var(--text-secondary); font-family: var(--font-mono); }
+.process-note { font-size: 12px; color: var(--text-muted); }
+.process-actions { display: flex; gap: 10px; }
+.process-actions button { flex: 1; }
+.route-actions .btn-primary.btn-small { font-size: 13px; padding: 8px 14px; }

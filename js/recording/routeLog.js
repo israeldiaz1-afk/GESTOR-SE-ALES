@@ -75,6 +75,81 @@ const RouteLog = (() => {
   function segmentName(i, ext) { return `video-${String(i).padStart(4, '0')}.${ext}`; }
   function isSegment(name) { return /^video-\d{4}\.(mp4|webm)$/.test(name); }
 
-  return { MIMES, BITRATE, KEYFRAME_MS, SEGMENT_S, MIN_FREE, pickMime, extFor, routeId, gpsSample, summarize,
+
+  /* ── Procesado ── */
+  // El GPS fecha cada posición algo antes de lo que se ve en el vídeo. Medido en el A56
+  // (12/12/2026, 6 paradas y arranques en 2 recorridos): el vídeo va 1,1 s por detrás
+  // (0,5–1,8 s). La posición en el instante v del vídeo es la del GPS en v - GPS_OFFSET_S.
+  const GPS_OFFSET_S = 1.1;
+  const GPS_MAX_ACC = 30;     // posiciones de red (±70–130 m) fuera
+  const GPS_MAX_GAP = 3;      // s: más lejos de una posición válida, sin posición
+
+  // Teselas cuadradas que cubren el fotograma a resolución completa. El lado es el lado
+  // corto; a lo largo del lado largo se reparten con un solape mínimo (por defecto 15 %).
+  // 1080×1920 → 2 teselas de 1080 en y = 0 y 840.
+  function tileLayout(W, H, minOverlap = 0.15) {
+    const side = Math.min(W, H), L = Math.max(W, H);
+    const n = L <= side ? 1 : Math.ceil((L - side) / (side * (1 - minOverlap))) + 1;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const off = n === 1 ? 0 : Math.round(i * (L - side) / (n - 1));
+      out.push(H >= W ? { x: 0, y: off, s: side } : { x: off, y: 0, s: side });
+    }
+    return out;
+  }
+
+  // Une las detecciones de todas las teselas (cajas ya en coordenadas del fotograma).
+  // En el solape la misma señal sale dos veces, a veces cortada por el borde de una
+  // tesela: se queda la de más puntuación si el IoU pasa de iou o si una contiene
+  // a la otra en más de `contain` de su área.
+  function mergeDetections(dets, iou = 0.45, contain = 0.6) {
+    const box = d => d.bbox;
+    const inter = (a, b) => {
+      const ix = Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]));
+      const iy = Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
+      return ix * iy;
+    };
+    const sorted = [...dets].sort((a, b) => b.score - a.score);
+    const kept = [];
+    for (const d of sorted) {
+      const a = box(d);
+      const dup = kept.some(k => {
+        const b = box(k), i = inter(a, b);
+        if (!i) return false;
+        const u = a[2] * a[3] + b[2] * b[3] - i;
+        return i / u > iou || i / Math.min(a[2] * a[3], b[2] * b[3]) > contain;
+      });
+      if (!dup) kept.push(d);
+    }
+    return kept;
+  }
+
+  // Posición del vehículo en el segundo v del vídeo, interpolada entre las dos posiciones
+  // válidas más cercanas. Es la posición del vehículo, no la de la señal: aproximada.
+  function positionAt(gps, v, offset = GPS_OFFSET_S) {
+    const pts = (gps || []).filter(g => g && g.acc !== null && g.acc <= GPS_MAX_ACC &&
+                                        Number.isFinite(g.lat) && Number.isFinite(g.lon))
+                           .sort((a, b) => a.t - b.t);
+    if (!pts.length) return null;
+    const t = v - offset;
+    let i = pts.findIndex(p => p.t >= t);
+    let a, b;
+    if (i === -1) { a = b = pts[pts.length - 1]; }
+    else if (i === 0) { a = b = pts[0]; }
+    else { a = pts[i - 1]; b = pts[i]; }
+    const near = Math.min(Math.abs(a.t - t), Math.abs(b.t - t));
+    if (near > GPS_MAX_GAP) return null;
+    const k = (a === b || b.t === a.t) ? 0 : (t - a.t) / (b.t - a.t);
+    return {
+      lat: a.lat + (b.lat - a.lat) * k,
+      lng: a.lon + (b.lon - a.lon) * k,
+      acc: Math.max(a.acc, b.acc),
+      rumbo: (k < 0.5 ? a.rumbo : b.rumbo) ?? null,
+      aprox: true,
+    };
+  }
+
+  return { GPS_OFFSET_S, tileLayout, mergeDetections, positionAt,
+           MIMES, BITRATE, KEYFRAME_MS, SEGMENT_S, MIN_FREE, pickMime, extFor, routeId, gpsSample, summarize,
            formatDuration, formatBytes, minutesLeft, segmentName, isSegment };
 })();

@@ -397,6 +397,48 @@ test('trozos de vídeo: nombres ordenables y reconocibles', () => {
   assert.deepStrictEqual(names, ['video-0000.mp4', 'video-0002.mp4', 'video-0010.mp4', 'video-0012.mp4']);
 });
 
+test('tileLayout: vertical 1080×1920 → 2 teselas de 1080 con solape', () => {
+  const J = x => JSON.parse(JSON.stringify(x));
+  const t = J(RouteLog.tileLayout(1080, 1920));
+  assert.deepStrictEqual(t, [{ x: 0, y: 0, s: 1080 }, { x: 0, y: 840, s: 1080 }]);
+  const h = J(RouteLog.tileLayout(1920, 1080));
+  assert.deepStrictEqual(h, [{ x: 0, y: 0, s: 1080 }, { x: 840, y: 0, s: 1080 }]);
+  assert.strictEqual(RouteLog.tileLayout(720, 720).length, 1);
+  // Cubren todo el lado largo
+  const v = RouteLog.tileLayout(1080, 3000);
+  assert.strictEqual(v[0].y, 0);
+  assert.strictEqual(v[v.length - 1].y + 1080, 3000);
+});
+
+test('mergeDetections: quita duplicados del solape y la caja cortada por el borde', () => {
+  const out = RouteLog.mergeDetections([
+    { bbox: [100, 900, 60, 60], score: 0.8 },   // tesela 1
+    { bbox: [101, 901, 60, 60], score: 0.7 },   // la misma en tesela 2
+    { bbox: [500, 1070, 50, 10], score: 0.6 },  // cortada por el borde de la tesela 1
+    { bbox: [500, 1060, 50, 50], score: 0.75 }, // entera en la tesela 2
+    { bbox: [700, 300, 40, 40], score: 0.5 },   // otra señal
+  ]);
+  assert.strictEqual(out.length, 3);
+  assert.deepStrictEqual(Array.from(out, d => d.score), [0.8, 0.75, 0.5]);
+});
+
+test('positionAt: interpola con el desfase y descarta las posiciones de red', () => {
+  const gps = [
+    { t: 9, lat: 41.0, lon: -0.9, acc: 8 },
+    { t: 10, lat: 41.001, lon: -0.9, acc: 9 },
+    { t: 10.5, lat: 42, lon: 0, acc: 110 },     // posición de red: fuera
+    { t: 11, lat: 41.002, lon: -0.9, acc: 10 },
+  ];
+  // vídeo 11,6 s → GPS 10,5 s → a medio camino entre 10 y 11
+  const p = RouteLog.positionAt(gps, 11.6);
+  assert.ok(Math.abs(p.lat - 41.0015) < 1e-9);
+  assert.strictEqual(p.acc, 10);
+  assert.strictEqual(p.aprox, true);
+  assert.strictEqual(RouteLog.positionAt(gps, 11.6, 0).lat, 41.002);
+  assert.strictEqual(RouteLog.positionAt(gps, 30), null);   // muy lejos del último
+  assert.strictEqual(RouteLog.positionAt([], 5), null);
+});
+
 (async () => {
   console.log('Detector (vídeo)');
   for (const [name, fn] of asyncTests) {

@@ -220,10 +220,12 @@ const RecordUI = (() => {
       const gpsTxt = g.n ? `${g.n} posiciones GPS${g.precision !== null && g.precision !== undefined ? ` · ±${String(g.precision).replace('.', ',')} m` : ''}` : 'sin GPS';
       const dur = r.duracion ? RouteLog.formatDuration(r.duracion) : '—';
       const est = r.estado || 'desconocido';
+      const proc = r.procesado ? ` · ${r.procesado.senales} señales` : '';
       return `<div class="route-card" data-id="${escapeHtml(r.id)}">
         <div class="route-head"><strong>${fecha}</strong><span class="route-state route-${escapeHtml(est)}">${escapeHtml(ESTADOS[est] || est)}</span></div>
-        <div class="route-meta">${dur} · ${RouteLog.formatBytes(r.bytes || 0)} · ${gpsTxt}</div>
+        <div class="route-meta">${dur} · ${RouteLog.formatBytes(r.bytes || 0)} · ${gpsTxt}${proc}</div>
         <div class="route-actions">
+          <button class="btn-primary btn-small" data-act="procesar">${est === 'procesado' ? 'Volver a procesar' : 'Procesar'}</button>
           <button class="btn-secondary btn-small" data-act="video">Descargar vídeo</button>
           <button class="btn-secondary btn-small" data-act="gps">Descargar GPS</button>
           <button class="btn-secondary btn-small btn-danger-text" data-act="borrar">Borrar</button>
@@ -246,7 +248,9 @@ const RecordUI = (() => {
     const id = btn.closest('.route-card')?.dataset.id;
     if (!id) return;
     try {
-      if (btn.dataset.act === 'video') {
+      if (btn.dataset.act === 'procesar') {
+        processRoute(id);
+      } else if (btn.dataset.act === 'video') {
         const blob = await RouteStore.getVideo(id);
         if (!blob.size) { Toast.show('Este recorrido no tiene vídeo guardado', 'warning'); return; }
         _download(blob, `recorrido_${id}.${blob.type.includes('webm') ? 'webm' : 'mp4'}`);
@@ -272,6 +276,106 @@ const RecordUI = (() => {
     renderList();
   }
 
+
+  /* ── Procesar un recorrido ── */
+  let _ctl = null;
+
+  async function processRoute(id) {
+    if (_ctl) return;
+    if (!App.aiReady || !Detector.hasFastDetector()) { Toast.show('La IA aún no está cargada. Espera unos segundos.', 'warning'); return; }
+    let meta, blob, gdoc;
+    try {
+      meta = (await RouteStore.getMeta(id)) || { id };
+      blob = await RouteStore.getVideo(id);
+      gdoc = await RouteStore.getGps(id);
+    } catch (e) { Toast.show(`No se pudo abrir el recorrido: ${e.message}`, 'error'); return; }
+    if (!blob.size) { Toast.show('Este recorrido no tiene vídeo', 'warning'); return; }
+
+    _ctl = { paused: false, cancelled: false };
+    const ctl = _ctl;
+    Screens.show('process');
+    const d = meta.inicio ? new Date(meta.inicio) : null;
+    _setTxt('process-title', d ? `Recorrido del ${d.toLocaleDateString('es-ES')} a las ${d.toLocaleTimeString('es-ES', { timeStyle: 'short' })}` : id);
+    _setTxt('process-status', 'Abriendo el vídeo…');
+    _setTxt('btn-process-pause', 'Pausar');
+    $('process-progress').style.width = '0%';
+    App.recordActive = true;   // mantener la pantalla encendida
+    _acquireWakeLock();
+    Screens.setBackGuard(() => { if (_ctl) { Toast.show('Pulsa Cancelar para salir', 'warning'); return true; } return false; });
+
+    const cv = $('process-canvas');
+    const onFrame = (dets, W, H) => {
+      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+      const c = cv.getContext('2d');
+      c.clearRect(0, 0, W, H);
+      c.lineWidth = Math.max(3, W / 200); c.strokeStyle = '#f5c518';
+      for (const x of dets) c.strokeRect(...x.bbox);
+    };
+    const onProgress = p => {
+      const pct = p.dur ? Math.min(100, 100 * p.t / p.dur) : 0;
+      $('process-progress').style.width = `${pct.toFixed(1)}%`;
+      const left = p.t > 1 ? p.wallS * (p.dur - p.t) / p.t : null;
+      _setTxt('process-status', `${RouteLog.formatDuration(p.t)} de ${RouteLog.formatDuration(p.dur)} · ${p.signs} señales` +
+        (left !== null ? ` · quedan unos ${Math.max(1, Math.round(left / 60))} min` : ''));
+    };
+    const onIdentify = (done, n) => {
+      _setTxt('process-status', `Identificando señal ${Math.min(done + 1, n)} de ${n}…`);
+      $('process-progress').style.width = `${Math.round(100 * done / Math.max(1, n))}%`;
+    };
+
+    let res = null;
+    try {
+      res = await RouteProcessor.run({ video: $('process-video'), blob, gps: (gdoc && gdoc.gps) || [], ctl, onProgress, onFrame, onIdentify });
+    } catch (e) {
+      Logger.error('Procesar:', e);
+      Toast.show(`Error al procesar: ${e.message}`, 'error', 5000);
+    }
+    _ctl = null;
+    App.recordActive = false;
+    _releaseWakeLock();
+    Screens.setBackGuard(null);
+    cv.getContext('2d').clearRect(0, 0, cv.width, cv.height);
+
+    if (!res || res.stats.cancelled) { Screens.show('routes', false); renderList(); return; }
+    const st = res.stats;
+    Logger.info(`Procesado ${id}: ${st.samples} análisis, ${Math.round(st.msPerSample)} ms cada uno, ${st.tiles} teselas, ${(st.wallS / 60).toFixed(1)} min + identificación ${Math.round(st.idS)} s`);
+    try {
+      await RouteStore.updateMeta(id, { estado: 'procesado', procesado: {
+        fecha: Date.now(), senales: res.signs.length, version: APP_CONFIG.version,
+        minutos: +((st.wallS + (st.idS || 0)) / 60).toFixed(1), analisis: st.samples, msPorAnalisis: Math.round(st.msPerSample) } });
+    } catch (e) { Logger.warn('updateMeta:', e); }
+
+    if (!res.signs.length) {
+      Toast.show('No se ha detectado ninguna señal en este recorrido', 'info', 4000);
+      Screens.show('routes', false); renderList();
+      return;
+    }
+    const dets = res.signs.map(s => ({
+      id: s.id, signType: s.signType, category: s.category, confidence: s.confidence,
+      bbox: s.bbox, sourceW: s.sourceW, sourceH: s.sourceH, classId: s.classId, label: s.label,
+      codigo: s.codigo, valor: s.valor, etiqueta: s.etiqueta, modelLabel: s.modelLabel, revisar: s.revisar,
+      dominantColor: s.color, color: s.color, isHorizontal: s.isHorizontal, crop: s.crop,
+      qualityScore: s.qualityScore, timesDetected: s.timesDetected,
+      // Hora real del mejor fotograma y posición aproximada del vehículo en ese instante
+      ts: (meta.t0 || meta.inicio || Date.now()) + Math.round(s.tVideo * 1000),
+      gps: s.gps, recorrido: id, tVideo: +s.tVideo.toFixed(2),
+    }));
+    const snap = dets[0].crop || document.createElement('canvas');
+    try { EvaluationUI.startSession(dets, snap, 'video'); }
+    catch (e) { Toast.show(`No se pudo abrir la evaluación: ${e.message}`, 'error', 5000); Screens.show('routes', false); renderList(); }
+  }
+
+  function _togglePause() {
+    if (!_ctl) return;
+    _ctl.paused = !_ctl.paused;
+    _setTxt('btn-process-pause', _ctl.paused ? 'Seguir' : 'Pausar');
+    if (_ctl.paused) _setTxt('process-status', 'En pausa');
+  }
+  function _cancel() {
+    if (_ctl) { _ctl.cancelled = true; _ctl.paused = false; _setTxt('process-status', 'Cancelando…'); }
+    else { Screens.show('routes', false); renderList(); }
+  }
+
   function bind() {
     $('btn-mode-record')?.addEventListener('click', open);
     $('btn-home-routes')?.addEventListener('click', openList);
@@ -285,7 +389,10 @@ const RecordUI = (() => {
     $('routes-list')?.addEventListener('click', _onListClick);
     $('btn-route-delete-cancel')?.addEventListener('click', () => { _toDelete = null; _hide('modal-route-delete'); });
     $('btn-route-delete-ok')?.addEventListener('click', _confirmDelete);
+    $('btn-process-pause')?.addEventListener('click', _togglePause);
+    $('btn-process-cancel')?.addEventListener('click', _cancel);
+    $('btn-process-back')?.addEventListener('click', _cancel);
   }
 
-  return { bind, open, openList, renderList, isRecording: recording };
+  return { bind, open, openList, renderList, processRoute, isRecording: recording };
 })();

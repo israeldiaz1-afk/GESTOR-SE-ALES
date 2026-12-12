@@ -170,7 +170,7 @@ const SignTracker = (() => {
         t.lastSeen = now;
         t.count++;
         // ¿Es mejor fotograma que el guardado?
-        if (quality > t.bestScore) _setBest(t, det, quality, bboxFull, full, fullW, fullH);
+        if (quality > t.bestScore) _setBest(t, det, quality, bboxFull, full, fullW, fullH, now);
       } else {
         t = {
           id: _nextId++,
@@ -188,7 +188,7 @@ const SignTracker = (() => {
           count: 1,
           gps: det.gps || (window.Geo ? Geo.getPos() : null),
         };
-        _setBest(t, det, quality, bboxFull, full, fullW, fullH);
+        _setBest(t, det, quality, bboxFull, full, fullW, fullH, now);
         _tracks.push(t);
       }
     }
@@ -232,8 +232,9 @@ const SignTracker = (() => {
     return out;
   }
 
-  function _setBest(t, det, quality, bboxFull, full, fullW, fullH) {
+  function _setBest(t, det, quality, bboxFull, full, fullW, fullH, now) {
     t.bestScore = quality;
+    t.bestT = now;              // instante del mejor fotograma (en procesado, ms de vídeo)
     t.bestBboxFull = bboxFull;
     t.sourceW = fullW;
     t.sourceH = fullH;
@@ -387,6 +388,7 @@ const SignTracker = (() => {
         timesDetected: t.count,
         gps: t.gps,
         ts: t.firstSeen,
+        bestT: t.bestT,
       }));
   }
 

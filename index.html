@@ -248,6 +248,31 @@
   </div>
 </div>
 
+<!-- PROCESAR RECORRIDO -->
+<div id="screen-process" class="screen">
+  <header class="nav-header">
+    <button class="icon-btn" id="btn-process-back">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+    </button>
+    <h2>Procesar recorrido</h2>
+    <div></div>
+  </header>
+  <div class="process-body">
+    <div class="process-preview">
+      <video id="process-video" muted playsinline></video>
+      <canvas id="process-canvas"></canvas>
+    </div>
+    <p class="process-title" id="process-title"></p>
+    <div class="loading-bar"><div class="loading-fill" id="process-progress" style="width:0%"></div></div>
+    <p class="process-status" id="process-status">Preparando…</p>
+    <p class="process-note">Puedes dejar el móvil quieto con la pantalla encendida. No cierres la app mientras procesa.</p>
+    <div class="process-actions">
+      <button class="btn-secondary" id="btn-process-pause">Pausar</button>
+      <button class="btn-secondary btn-danger-text" id="btn-process-cancel">Cancelar</button>
+    </div>
+  </div>
+</div>
+
 <!-- RECORRIDOS GUARDADOS -->
 <div id="screen-routes" class="screen">
   <header class="nav-header">
@@ -540,6 +565,7 @@
 <script src="js/camera.js"></script>
 <script src="js/recording/routeLog.js"></script>
 <script src="js/recording/routeStore.js"></script>
+<script src="js/recording/routeProcessor.js"></script>
 <script src="js/ui/screens.js"></script>
 <script src="js/ui/detection-ui.js"></script>
 <script src="js/ui/evaluation-ui.js"></script>

@@ -116,9 +116,19 @@ const RouteStore = (() => {
   async function getGps(id) {
     return _readJson(await _dir(id), 'gps.json');
   }
+  // Cambia campos de meta.json (p. ej. estado 'procesado' y resumen del procesado)
+  async function updateMeta(id, patch) {
+    const dir = await _dir(id);
+    const meta = Object.assign((await _readJson(dir, 'meta.json')) || { id }, patch);
+    await _writeText(dir, 'meta.json', JSON.stringify(meta));
+    return meta;
+  }
+  async function getMeta(id) {
+    return _readJson(await _dir(id), 'meta.json');
+  }
   async function remove(id) {
     await (await _root()).removeEntry(id, { recursive: true });
   }
 
-  return { available, freeSpace, create, list, getVideo, getGps, remove };
+  return { available, freeSpace, create, list, getVideo, getGps, getMeta, updateMeta, remove };
 })();
