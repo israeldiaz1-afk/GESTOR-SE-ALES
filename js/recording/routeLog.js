@@ -149,7 +149,43 @@ const RouteLog = (() => {
     };
   }
 
-  return { GPS_OFFSET_S, tileLayout, mergeDetections, positionAt,
+
+  // ── Luces encendidas (pilotos de coche, semáforos) ──
+  // El detector rápido las confunde con señales. Una luz encendida tiene muchos píxeles
+  // muy brillantes y saturados en rojo/ámbar o verde y casi nada de blanco; una señal roja
+  // al sol tiene el borde saturado pero no tan brillante, y blanco en el interior.
+  // Medido en el vídeo de referencia (12/12/2026, 56 pistas): las 24 señales reales dan
+  // rojo-brillante ≤ 0,005 y verde-brillante ≤ 0,028; 16 de 17 luces superan los umbrales.
+  const LIGHT_RED = 0.025, LIGHT_GREEN = 0.06, LIGHT_MAX_WHITE = 0.04;
+
+  // data: RGBA (getImageData) de w×h; margin: fracción de cada borde que se ignora
+  // (el recorte lleva un 15 % de margen alrededor de la caja)
+  function lightFeatures(data, w, h, margin = 0.115) {
+    const x0 = Math.floor(w * margin), x1 = Math.ceil(w * (1 - margin));
+    const y0 = Math.floor(h * margin), y1 = Math.ceil(h * (1 - margin));
+    let n = 0, red = 0, green = 0, white = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = (y * w + x) * 4;
+      const r = data[i] / 255, g = data[i + 1] / 255, b = data[i + 2] / 255;
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+      const sat = mx > 0 ? d / mx : 0;
+      n++;
+      if (mx > 0.8 && sat < 0.2) { white++; continue; }
+      if (mx <= 0.85 || sat <= 0.45) continue;
+      let hue;
+      if (mx === r) hue = (60 * ((g - b) / d) + 360) % 360;
+      else if (mx === g) hue = 60 * ((b - r) / d) + 120;
+      else hue = 60 * ((r - g) / d) + 240;
+      if (hue < 30 || hue > 330) red++;
+      else if (hue > 140 && hue < 200) green++;
+    }
+    return n ? { red: red / n, green: green / n, white: white / n } : { red: 0, green: 0, white: 0 };
+  }
+  function isLight(f) {
+    return !!f && (f.red >= LIGHT_RED || f.green >= LIGHT_GREEN) && f.white < LIGHT_MAX_WHITE;
+  }
+
+  return { lightFeatures, isLight, GPS_OFFSET_S, tileLayout, mergeDetections, positionAt,
            MIMES, BITRATE, KEYFRAME_MS, SEGMENT_S, MIN_FREE, pickMime, extFor, routeId, gpsSample, summarize,
            formatDuration, formatBytes, minutesLeft, segmentName, isSegment };
 })();

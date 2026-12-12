@@ -439,6 +439,26 @@ test('positionAt: interpola con el desfase y descarta las posiciones de red', ()
   assert.strictEqual(RouteLog.positionAt([], 5), null);
 });
 
+test('isLight: piloto rojo encendido fuera; STOP al sol y señal blanca dentro', () => {
+  // Imagen 20×20 de un color, con un bloque central opcional de otro
+  const img = (bg, fg, frac) => {
+    const w = 20, h = 20, d = new Uint8ClampedArray(w * h * 4);
+    const k = Math.round(20 * Math.sqrt(frac)), a = (20 - k) >> 1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const c = (x >= a && x < a + k && y >= a && y < a + k) ? fg : bg, i = (y * w + x) * 4;
+      d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+    }
+    return RouteLog.lightFeatures(d, w, h, 0);
+  };
+  const dark = [40, 40, 45], redLit = [255, 40, 30], white = [240, 240, 240], redSign = [200, 30, 40], greenLit = [40, 255, 190];
+  assert.ok(RouteLog.isLight(img(dark, redLit, 0.3)));               // piloto
+  assert.ok(RouteLog.isLight(img(dark, greenLit, 0.2)));             // semáforo verde
+  assert.ok(!RouteLog.isLight(img(redSign, white, 0.3)));            // STOP: rojo no tan brillante, letras blancas
+  assert.ok(!RouteLog.isLight(img(redLit, white, 0.3)));             // rojo brillante pero con blanco: señal
+  assert.ok(!RouteLog.isLight(img([30, 60, 160], white, 0.3)));      // azul con blanco
+  assert.ok(!RouteLog.isLight(img([230, 190, 40], dark, 0.2)));      // amarillo de obras: no es rojo
+});
+
 (async () => {
   console.log('Detector (vídeo)');
   for (const [name, fn] of asyncTests) {

@@ -116,6 +116,16 @@ const RouteProcessor = (() => {
       // Identificación de cada pista y posición aproximada en su mejor fotograma
       const t1 = performance.now();
       let best = SignTracker.getBestSigns();
+      // Fuera las luces encendidas (pilotos, semáforos) antes de identificar
+      const before = best.length;
+      best = best.filter(s => {
+        try {
+          const c = s.crop;
+          const f = RouteLog.lightFeatures(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+          return !RouteLog.isLight(f);
+        } catch { return true; }
+      });
+      stats.lights = before - best.length;
       best = await Detector.identifySigns(best, opts.onIdentify);
       for (const s of best) {
         const tv = (s.bestT ?? s.ts) / 1000;
