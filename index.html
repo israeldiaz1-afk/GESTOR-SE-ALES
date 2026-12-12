@@ -119,6 +119,13 @@
         <div class="mode-text"><strong>Modo Vídeo</strong><span>Detección en tiempo real mientras conduces</span></div>
         <div class="mode-arrow">→</div>
       </button>
+      <button class="mode-card mode-record" id="btn-mode-record">
+        <div class="mode-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor"/></svg>
+        </div>
+        <div class="mode-text"><strong>Grabar recorrido</strong><span>Vídeo y GPS; las señales se procesan después</span></div>
+        <div class="mode-arrow">→</div>
+      </button>
       <button class="mode-card mode-photo" id="btn-mode-photo">
         <div class="mode-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -127,6 +134,7 @@
         <div class="mode-arrow">→</div>
       </button>
     </div>
+    <button class="routes-link" id="btn-home-routes">Recorridos guardados <span id="home-routes-count"></span> →</button>
     <div class="home-ai-status" id="home-ai-status">
       <div class="ai-dot loading" id="ai-dot"></div>
       <span id="ai-status-text">Cargando modelos IA…</span>
@@ -213,6 +221,53 @@
       <div class="modal-actions">
         <button class="btn-secondary" id="btn-video-exit-discard">Descartar</button>
         <button class="btn-primary" id="btn-video-exit-evaluate">Evaluar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- GRABAR RECORRIDO (fase 1: grabar ahora, procesar después) -->
+<div id="screen-record" class="screen screen-fullscreen">
+  <video id="record-feed" autoplay muted playsinline></video>
+  <div class="video-overlay-top">
+    <button class="icon-btn icon-btn-light" id="btn-record-back">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+    </button>
+    <div class="record-status"><span id="record-timer">00:00</span><span id="record-size"></span></div>
+    <button class="icon-btn icon-btn-light" id="btn-record-routes" title="Recorridos guardados">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/></svg>
+    </button>
+  </div>
+  <div class="video-overlay-bottom">
+    <div class="gps-badge">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+      <span id="record-gps">Buscando GPS…</span>
+    </div>
+    <div class="record-space" id="record-space"></div>
+    <button class="btn-record" id="btn-record-toggle"><span class="rec-dot"></span><span id="record-btn-text">GRABAR</span></button>
+  </div>
+</div>
+
+<!-- RECORRIDOS GUARDADOS -->
+<div id="screen-routes" class="screen">
+  <header class="nav-header">
+    <button class="icon-btn" id="btn-routes-back">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+    </button>
+    <h2>Recorridos</h2>
+    <div></div>
+  </header>
+  <div class="routes-body">
+    <p class="routes-space" id="routes-space"></p>
+    <div class="routes-list" id="routes-list"><p class="empty-state">No hay recorridos grabados.</p></div>
+  </div>
+  <div id="modal-route-delete" class="modal-overlay" style="display:none">
+    <div class="modal">
+      <h3>Borrar recorrido</h3>
+      <p id="route-delete-text"></p>
+      <div class="modal-actions">
+        <button class="btn-secondary" id="btn-route-delete-cancel">Cancelar</button>
+        <button class="btn-primary" id="btn-route-delete-ok">Borrar</button>
       </div>
     </div>
   </div>
@@ -483,11 +538,14 @@
 <script src="js/detection/signTracker.js"></script>
 <script src="js/detection/detector.js"></script>
 <script src="js/camera.js"></script>
+<script src="js/recording/routeLog.js"></script>
+<script src="js/recording/routeStore.js"></script>
 <script src="js/ui/screens.js"></script>
 <script src="js/ui/detection-ui.js"></script>
 <script src="js/ui/evaluation-ui.js"></script>
 <script src="js/ui/export-ui.js"></script>
 <script src="js/ui/imageViewer.js"></script>
+<script src="js/ui/record-ui.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

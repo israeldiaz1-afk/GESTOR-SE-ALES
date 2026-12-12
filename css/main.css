@@ -553,3 +553,50 @@ img, video, canvas { display: block; max-width: 100%; }
   vertical-align: middle;
   margin-left: 6px;
 }
+
+/* ── Grabar recorrido (fase 1) ── */
+.mode-record { border-left: 3px solid var(--color-info); }
+.routes-link {
+  align-self: flex-start;
+  font-size: 14px; color: var(--accent);
+  padding: 4px 2px;
+}
+#screen-record { background: #000; }
+#record-feed { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.record-status {
+  display: flex; flex-direction: column; align-items: center;
+  background: rgba(0,0,0,0.5); border-radius: var(--r-sm); padding: 6px 14px;
+  backdrop-filter: blur(8px);
+}
+#record-timer { font-family: var(--font-display); font-size: 28px; font-weight: 700; color: #fff; line-height: 1; }
+#record-size { font-family: var(--font-mono); font-size: 11px; color: rgba(255,255,255,0.7); min-height: 13px; }
+.record-space { font-size: 12px; color: rgba(255,255,255,0.75); text-align: center; }
+.btn-record {
+  display: flex; align-items: center; gap: 12px;
+  background: #fff; color: #000;
+  font-family: var(--font-display); font-size: 18px; font-weight: 800; letter-spacing: 2px;
+  padding: 16px 36px; border-radius: var(--r-xl);
+  transition: opacity 0.2s, transform 0.1s;
+}
+.btn-record:active { transform: scale(0.97); }
+.btn-record:disabled { opacity: 0.5; pointer-events: none; }
+.btn-record .rec-dot { width: 16px; height: 16px; border-radius: 50%; background: var(--color-stop); }
+.btn-record.recording { background: var(--color-stop); color: #fff; }
+.btn-record.recording .rec-dot { background: #fff; border-radius: 3px; animation: pulse 1.2s infinite; }
+.routes-body { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.routes-space { font-size: 13px; color: var(--text-secondary); }
+.routes-list { display: flex; flex-direction: column; gap: 10px; }
+.route-card {
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--r-lg);
+  padding: 14px; display: flex; flex-direction: column; gap: 8px;
+}
+.route-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.route-head strong { font-family: var(--font-display); font-size: 16px; color: var(--text-primary); }
+.route-state { font-size: 11px; padding: 3px 8px; border-radius: 10px; background: var(--bg-elevated); color: var(--text-secondary); white-space: nowrap; }
+.route-pendiente { color: var(--accent); }
+.route-interrumpido { color: var(--color-warning); }
+.route-procesado { color: var(--color-mandatory); }
+.route-meta { font-size: 13px; color: var(--text-secondary); }
+.route-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn-secondary.btn-small { font-size: 13px; padding: 8px 12px; }
+.btn-secondary.btn-danger-text { color: var(--color-stop); }

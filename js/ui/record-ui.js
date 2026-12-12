@@ -1,0 +1,291 @@
+'use strict';
+/* Modo grabación (fase 1): graba vídeo + GPS sin analizar nada.
+   Las señales se procesarán después desde la lista de recorridos. */
+const RecordUI = (() => {
+  let _stream = null, _rec = null, _writer = null, _meta = null;
+  let _watchId = null, _lastFix = null, _gps = [], _eventos = [];
+  let _t0 = 0, _chunks = 0, _segT = 0, _timer = null, _tick = 0, _stopping = null;
+  const $ = id => document.getElementById(id);
+  const recording = () => !!_rec && _rec.state !== 'inactive';
+
+  /* ── Pantalla de grabación ── */
+  async function open() {
+    if (!window.MediaRecorder || !RouteStore.available()) {
+      Toast.show('Este navegador no permite grabar recorridos (falta MediaRecorder u OPFS).', 'error', 4000);
+      return;
+    }
+    Screens.show('record');
+    _setIdle();
+    try {
+      await Camera.start($('record-feed'));
+      _stream = $('record-feed').srcObject;
+    } catch (e) {
+      Toast.show(e.message, 'error');
+      Screens.back();
+      return;
+    }
+    App.recordActive = true;
+    _acquireWakeLock();
+    _startGps();
+    _showSpace();
+    Screens.onLeave(() => { Screens.setBackGuard(null); _close(); });
+    Screens.setBackGuard(() => {
+      if (recording() || _stopping) { Toast.show('Pulsa PARAR antes de salir', 'warning'); return true; }
+      return false;
+    });
+  }
+
+  function leave() {
+    if (recording() || _stopping) { Toast.show('Pulsa PARAR antes de salir', 'warning'); return; }
+    Screens.show('home', false);
+    _refreshHome();
+  }
+
+  // Al salir de la pantalla: cámara, GPS y Wake Lock fuera
+  function _close() {
+    if (_watchId !== null) { navigator.geolocation.clearWatch(_watchId); _watchId = null; }
+    Camera.stop();
+    _stream = null;
+    App.recordActive = false;
+    _releaseWakeLock();
+  }
+
+  // El GPS arranca al abrir la pantalla, antes de grabar, para tener posición desde el segundo 0
+  function _startGps() {
+    _lastFix = null;
+    _setTxt('record-gps', 'Buscando GPS…');
+    if (!navigator.geolocation) { _setTxt('record-gps', 'GPS no disponible'); return; }
+    _watchId = navigator.geolocation.watchPosition(pos => {
+      _lastFix = { pos, arrival: Date.now() };
+      if (recording() && _t0) _gps.push(RouteLog.gpsSample(pos, _t0, _lastFix.arrival));
+      const acc = Math.round(pos.coords.accuracy || 0);
+      _setTxt('record-gps', recording() ? `GPS ±${acc} m · ${_gps.length} posiciones` : `GPS listo ±${acc} m`);
+    }, err => {
+      _setTxt('record-gps', `Sin GPS: ${err.message}`);
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  }
+
+  async function _showSpace() {
+    const { free } = await RouteStore.freeSpace();
+    _setTxt('record-space', free
+      ? `Espacio libre: ${RouteLog.formatBytes(free)} · unos ${RouteLog.minutesLeft(free)} min de grabación`
+      : '');
+  }
+
+  function _setIdle() {
+    $('btn-record-toggle')?.classList.remove('recording');
+    $('btn-record-toggle') && ($('btn-record-toggle').disabled = false);
+    _setTxt('record-btn-text', 'GRABAR');
+    _setTxt('record-timer', '00:00');
+    _setTxt('record-size', '');
+  }
+
+  function toggle() {
+    if (_stopping) return;
+    if (recording()) stop(); else start();
+  }
+
+  /* ── Grabar ── */
+  async function start() {
+    if (!_stream) return;
+    const mime = RouteLog.pickMime(t => MediaRecorder.isTypeSupported(t));
+    if (!mime) { Toast.show('MediaRecorder no admite ningún formato de vídeo', 'error'); return; }
+    const { free } = await RouteStore.freeSpace();
+    if (free && free < RouteLog.MIN_FREE) { Toast.show('No queda espacio para grabar. Borra recorridos antiguos.', 'error', 4000); return; }
+
+    const st = _stream.getVideoTracks()[0]?.getSettings() || {};
+    const now = new Date();
+    _meta = {
+      id: RouteLog.routeId(now), inicio: now.getTime(), estado: 'grabando',
+      mime, bitrate: RouteLog.BITRATE, ancho: st.width || null, alto: st.height || null,
+      fpsCamara: st.frameRate || null, claveMs: RouteLog.KEYFRAME_MS, version: APP_CONFIG.version,
+    };
+    _gps = []; _eventos = []; _chunks = 0; _t0 = 0; _tick = 0;
+    try {
+      _writer = await RouteStore.create(_meta);
+      // Fotograma clave cada segundo: sin él, Chrome retiene el MP4 en memoria hasta el siguiente
+      // clave y los trozos no llegan cada segundo. También abarata buscar en el vídeo después.
+      _rec = new MediaRecorder(_stream, { mimeType: mime, videoBitsPerSecond: RouteLog.BITRATE,
+                                          videoKeyFrameIntervalDuration: RouteLog.KEYFRAME_MS });
+    } catch (e) {
+      Toast.show(`No se pudo empezar a grabar: ${e.message}`, 'error', 4000);
+      _rec = null;
+      return;
+    }
+    _rec.ondataavailable = ev => {
+      if (!ev.data || !ev.data.size) return;
+      // Cada SEGMENT_S segundos se cierra el archivo y se abre otro
+      const now = performance.now();
+      const nuevo = _chunks > 0 && now - _segT >= RouteLog.SEGMENT_S * 1000;
+      if (_chunks === 0 || nuevo) _segT = now;
+      _chunks++;
+      _writer.write(ev.data, nuevo);
+    };
+    _rec.onstart = ev => {
+      // Hora de época del inicio del vídeo (timeStamp del evento, en el reloj de performance)
+      _t0 = (ev && ev.timeStamp && performance.timeOrigin) ? performance.timeOrigin + ev.timeStamp : Date.now();
+      _meta.t0 = Math.round(_t0);
+      // Última posición previa (< 5 s): sirve para situar el principio del vídeo
+      if (_lastFix && _t0 - _lastFix.pos.timestamp < 5000) _gps.push(RouteLog.gpsSample(_lastFix.pos, _t0, _lastFix.arrival));
+      _setTxt('record-gps', _lastFix ? `GPS ±${Math.round(_lastFix.pos.coords.accuracy || 0)} m · ${_gps.length} posiciones` : 'Grabando sin GPS todavía…');
+      $('btn-record-toggle')?.classList.add('recording');
+      _setTxt('record-btn-text', 'PARAR');
+      _timer = setInterval(_onTick, 1000);
+    };
+    _rec.onerror = ev => Toast.show(`Error de grabación: ${ev.error?.message || ''}`, 'error');
+    _rec.onstop = _finish;
+    _rec.start(1000);
+  }
+
+  function _onTick() {
+    _tick++;
+    const s = (Date.now() - _t0) / 1000;
+    _setTxt('record-timer', RouteLog.formatDuration(s));
+    _setTxt('record-size', RouteLog.formatBytes(_writer.bytes));
+    if (_writer.error) { Toast.show('Error al guardar el vídeo. Grabación detenida.', 'error', 4000); stop(); return; }
+    if (_tick % 10 === 0) {
+      _writer.saveGps(_gpsDoc());
+      RouteStore.freeSpace().then(({ free }) => {
+        if (free && free < RouteLog.MIN_FREE && recording()) {
+          Toast.show('Queda poco espacio: grabación detenida y guardada.', 'warning', 4000);
+          stop();
+        }
+      });
+    }
+  }
+
+  function _gpsDoc() {
+    return { version: 1, id: _meta.id, inicio: new Date(_meta.inicio).toISOString(), t0: _meta.t0,
+             mime: _meta.mime, nota: 't = segundos de vídeo; posición del vehículo, no de la señal',
+             gps: _gps, eventos: _eventos };
+  }
+
+  function stop() {
+    if (!recording()) return;
+    clearInterval(_timer); _timer = null;
+    const btn = $('btn-record-toggle');
+    if (btn) btn.disabled = true;
+    _setTxt('record-btn-text', 'GUARDANDO…');
+    _stopping = new Promise(res => { _rec._done = res; });
+    _rec.stop();
+  }
+
+  async function _finish() {
+    const dur = _t0 ? (Date.now() - _t0) / 1000 : 0;
+    const res = await _writer.close();
+    Object.assign(_meta, { estado: 'pendiente', duracion: +dur.toFixed(1), bytes: res.bytes,
+                           segmentos: res.segments, gps: RouteLog.summarize(_gps), eventos: _eventos.length });
+    try {
+      await _writer.saveGps(_gpsDoc());
+      await _writer.saveMeta(_meta);
+    } catch (e) { Logger.error('Guardar recorrido:', e); }
+    const done = _rec && _rec._done;
+    _rec = null; _writer = null; _t0 = 0;
+    _stopping = null;
+    if (done) done();
+    _setIdle();
+    _showSpace();
+    if (res.error) Toast.show(`Recorrido guardado con errores: ${res.error.message}`, 'error', 5000);
+    else Toast.show(`Recorrido guardado: ${RouteLog.formatDuration(dur)}, ${RouteLog.formatBytes(res.bytes)}`, 'success', 3500);
+  }
+
+  // Si la app pasa a segundo plano el GPS puede frenarse: queda apuntado en el registro
+  document.addEventListener('visibilitychange', () => {
+    if (recording() && _t0) _eventos.push({ t: +((Date.now() - _t0) / 1000).toFixed(1), tipo: document.visibilityState === 'visible' ? 'visible' : 'oculta' });
+  });
+
+  /* ── Lista de recorridos ── */
+  let _toDelete = null;
+  const ESTADOS = { pendiente: 'Pendiente de procesar', grabando: 'Grabando', interrumpido: 'Interrumpido', procesado: 'Procesado' };
+
+  async function openList() {
+    Screens.show('routes');
+    await renderList();
+  }
+
+  async function renderList() {
+    const list = $('routes-list');
+    if (!list) return;
+    if (!RouteStore.available()) { list.innerHTML = '<p class="empty-state">Este navegador no tiene almacenamiento OPFS.</p>'; return; }
+    const { free } = await RouteStore.freeSpace();
+    _setTxt('routes-space', free ? `Espacio libre: ${RouteLog.formatBytes(free)} (unos ${RouteLog.minutesLeft(free)} min de grabación)` : '');
+    let rows = [];
+    try { rows = await RouteStore.list(_meta && recording() ? _meta.id : null); }
+    catch (e) { list.innerHTML = `<p class="empty-state">Error leyendo recorridos: ${escapeHtml(e.message)}</p>`; return; }
+    if (!rows.length) { list.innerHTML = '<p class="empty-state">No hay recorridos grabados.</p>'; return; }
+    list.innerHTML = rows.map(r => {
+      const d = r.inicio ? new Date(r.inicio) : null;
+      const fecha = d ? `${d.toLocaleDateString('es-ES')} ${d.toLocaleTimeString('es-ES', { timeStyle: 'short' })}` : escapeHtml(r.id);
+      const g = r.gps || {};
+      const gpsTxt = g.n ? `${g.n} posiciones GPS${g.precision !== null && g.precision !== undefined ? ` · ±${String(g.precision).replace('.', ',')} m` : ''}` : 'sin GPS';
+      const dur = r.duracion ? RouteLog.formatDuration(r.duracion) : '—';
+      const est = r.estado || 'desconocido';
+      return `<div class="route-card" data-id="${escapeHtml(r.id)}">
+        <div class="route-head"><strong>${fecha}</strong><span class="route-state route-${escapeHtml(est)}">${escapeHtml(ESTADOS[est] || est)}</span></div>
+        <div class="route-meta">${dur} · ${RouteLog.formatBytes(r.bytes || 0)} · ${gpsTxt}</div>
+        <div class="route-actions">
+          <button class="btn-secondary btn-small" data-act="video">Descargar vídeo</button>
+          <button class="btn-secondary btn-small" data-act="gps">Descargar GPS</button>
+          <button class="btn-secondary btn-small btn-danger-text" data-act="borrar">Borrar</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  function _download(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+  }
+
+  async function _onListClick(ev) {
+    const btn = ev.target.closest('button[data-act]');
+    if (!btn) return;
+    const id = btn.closest('.route-card')?.dataset.id;
+    if (!id) return;
+    try {
+      if (btn.dataset.act === 'video') {
+        const blob = await RouteStore.getVideo(id);
+        if (!blob.size) { Toast.show('Este recorrido no tiene vídeo guardado', 'warning'); return; }
+        _download(blob, `recorrido_${id}.${blob.type.includes('webm') ? 'webm' : 'mp4'}`);
+      } else if (btn.dataset.act === 'gps') {
+        const doc = await RouteStore.getGps(id);
+        if (!doc) { Toast.show('Este recorrido no tiene registro GPS', 'warning'); return; }
+        _download(new Blob([JSON.stringify(doc, null, 1)], { type: 'application/json' }), `recorrido_${id}_gps.json`);
+      } else if (btn.dataset.act === 'borrar') {
+        if (_meta && recording() && _meta.id === id) { Toast.show('Ese recorrido se está grabando', 'warning'); return; }
+        _toDelete = id;
+        _setTxt('route-delete-text', `Se borrarán el vídeo y el GPS del recorrido ${id}. No se puede deshacer.`);
+        _show('modal-route-delete');
+      }
+    } catch (e) { Toast.show(`Error: ${e.message}`, 'error'); }
+  }
+
+  async function _confirmDelete() {
+    _hide('modal-route-delete');
+    if (!_toDelete) return;
+    try { await RouteStore.remove(_toDelete); Toast.show('Recorrido borrado', 'success'); }
+    catch (e) { Toast.show(`No se pudo borrar: ${e.message}`, 'error'); }
+    _toDelete = null;
+    renderList();
+  }
+
+  function bind() {
+    $('btn-mode-record')?.addEventListener('click', open);
+    $('btn-home-routes')?.addEventListener('click', openList);
+    $('btn-record-back')?.addEventListener('click', leave);
+    $('btn-record-toggle')?.addEventListener('click', toggle);
+    $('btn-record-routes')?.addEventListener('click', () => {
+      if (recording() || _stopping) { Toast.show('Pulsa PARAR antes de salir', 'warning'); return; }
+      openList();
+    });
+    $('btn-routes-back')?.addEventListener('click', () => Screens.back());
+    $('routes-list')?.addEventListener('click', _onListClick);
+    $('btn-route-delete-cancel')?.addEventListener('click', () => { _toDelete = null; _hide('modal-route-delete'); });
+    $('btn-route-delete-ok')?.addEventListener('click', _confirmDelete);
+  }
+
+  return { bind, open, openList, renderList, isRecording: recording };
+})();

@@ -70,7 +70,8 @@ const App = {
   // Canvas del cámara para modo foto
   _photoCamStream: null,
   _geoUnsub: null,   // baja del oyente de GPS del modo vídeo
-  _wakeLock: null,   // Wake Lock de pantalla mientras el modo vídeo está activo
+  _wakeLock: null,   // Wake Lock de pantalla mientras el modo vídeo o la grabación están activos
+  recordActive: false, // modo grabación abierto
 };
 
 // ── Wake Lock (mantener la pantalla encendida en vídeo) ──
@@ -90,7 +91,7 @@ function _releaseWakeLock() {
 }
 // El navegador libera el bloqueo al ocultar la página: volver a pedirlo si seguimos en vídeo
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && App.videoActive) _acquireWakeLock();
+  if (document.visibilityState === 'visible' && (App.videoActive || App.recordActive)) _acquireWakeLock();
 });
 
 /* ══════════════════════════════
@@ -173,6 +174,13 @@ async function _refreshHome() {
   _setTxt('stat-accuracy', '—');
   _renderRecent();
   _updateStorage();
+  // Número de recorridos guardados en el enlace de la portada
+  try {
+    if (typeof RouteStore !== 'undefined' && RouteStore.available()) {
+      const n = (await RouteStore.list()).length;
+      _setTxt('home-routes-count', n ? `(${n})` : '');
+    }
+  } catch {}
 }
 
 async function _renderRecent() {
@@ -685,6 +693,9 @@ function _bindEvents() {
   q('btn-home-profiles')?.addEventListener('click', () => { _renderProfiles(); Screens.show('profiles'); });
   q('btn-home-history')?.addEventListener('click',  () => { _renderHistory();  Screens.show('history'); });
   q('btn-home-settings')?.addEventListener('click', () => { _applyProfile();   _updateStorage(); Screens.show('settings'); });
+
+  // Grabar recorrido y lista de recorridos
+  RecordUI.bind();
 
   // Perfiles
   q('btn-profiles-back')?.addEventListener('click', () => Screens.back());

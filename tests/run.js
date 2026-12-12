@@ -340,6 +340,63 @@ atest('identifySigns con score < 0,5: sin código, para revisar y con sugerencia
   assert.ok(out[0].etiqueta.includes('¿'));
 });
 
+// ── Grabación de recorridos (fase 1) ──
+console.log('Grabación');
+load('js/recording/routeLog.js');
+const RouteLog = get('RouteLog');
+
+test('pickMime: prefiere MP4 H.264 y cae a WebM', () => {
+  assert.strictEqual(RouteLog.pickMime(() => true), 'video/mp4;codecs=avc1.640028');
+  assert.strictEqual(RouteLog.pickMime(t => t.startsWith('video/webm')), 'video/webm;codecs=vp9');
+  assert.strictEqual(RouteLog.pickMime(() => false), '');
+  assert.strictEqual(RouteLog.pickMime(() => { throw new Error('x'); }), '');
+  assert.strictEqual(RouteLog.extFor('video/mp4;codecs=avc1'), 'mp4');
+  assert.strictEqual(RouteLog.extFor('video/webm;codecs=vp8'), 'webm');
+});
+
+test('gpsSample: tiempo de vídeo con la marca del fijo, no con la llegada', () => {
+  const t0 = 1765530000000;
+  const pos = { timestamp: t0 + 2500, coords: { latitude: 41.65, longitude: -0.88, accuracy: 5.8, heading: NaN, speed: 8.3 } };
+  const g = RouteLog.gpsSample(pos, t0, t0 + 2673);
+  assert.strictEqual(g.t, 2.5);
+  assert.strictEqual(g.retraso, 173);
+  assert.strictEqual(g.rumbo, null);
+  assert.strictEqual(g.vel, 8.3);
+  assert.strictEqual(g.lat, 41.65);
+  // Posición anterior al inicio del vídeo: tiempo negativo
+  assert.strictEqual(RouteLog.gpsSample({ timestamp: t0 - 1200, coords: pos.coords }, t0).t, -1.2);
+});
+
+test('summarize: número, intervalo, precisión y retraso medios', () => {
+  const gps = [0.5, 1.0, 1.5, 2.0].map((t, i) => ({ t, acc: 4 + i, retraso: 150 + 10 * i }));
+  const s = RouteLog.summarize(gps);
+  assert.strictEqual(s.n, 4);
+  assert.strictEqual(s.primero, 0.5);
+  assert.strictEqual(s.intervalo, 0.5);
+  assert.strictEqual(s.precision, 5.5);
+  assert.strictEqual(s.retraso, 165);
+  assert.strictEqual(RouteLog.summarize([]).n, 0);
+});
+
+test('routeId, formatos y espacio', () => {
+  assert.strictEqual(RouteLog.routeId(new Date(2026, 11, 12, 10, 48, 31)), '2026-12-12_10-48-31');
+  assert.strictEqual(RouteLog.formatDuration(145), '02:25');
+  assert.strictEqual(RouteLog.formatDuration(3725), '1:02:05');
+  assert.strictEqual(RouteLog.formatBytes(30.1e6), '30 MB');
+  assert.strictEqual(RouteLog.formatBytes(3.6e9), '3,60 GB');
+  // 10,8 GB libres a 8 Mbps, con 300 MB de margen: unos 175 min
+  assert.strictEqual(RouteLog.minutesLeft(10.8e9), 175);
+  assert.strictEqual(RouteLog.minutesLeft(100e6), 0);
+});
+
+test('trozos de vídeo: nombres ordenables y reconocibles', () => {
+  assert.strictEqual(RouteLog.segmentName(3, 'mp4'), 'video-0003.mp4');
+  assert.ok(RouteLog.isSegment('video-0012.webm'));
+  assert.ok(!RouteLog.isSegment('gps.json'));
+  const names = [12, 2, 0, 10].map(i => RouteLog.segmentName(i, 'mp4')).sort();
+  assert.deepStrictEqual(names, ['video-0000.mp4', 'video-0002.mp4', 'video-0010.mp4', 'video-0012.mp4']);
+});
+
 (async () => {
   console.log('Detector (vídeo)');
   for (const [name, fn] of asyncTests) {
