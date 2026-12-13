@@ -117,6 +117,7 @@ async function procesar(entrada, opts = {}) {
     an.ctx.putImageData(new env.ImageData(new Uint8ClampedArray(buf.buffer, buf.byteOffset, size), W, H), 0, 0);
     try { await an.analyse(t); } catch (e) { log('warn', 'análisis ' + t + ': ' + e.message); }
     k++;
+    if (opts.json && k % 16 === 0) console.log(JSON.stringify({ progreso: dur ? Math.min(1, t / dur) : 0, t, dur, posibles: SignTracker.getActiveCount(), ms: Math.round(an.msPerSample()), wall: (Date.now() - t0) / 1000 }));
     if (Date.now() - lastPrint > 5000) {
       lastPrint = Date.now();
       const wall = (Date.now() - t0) / 1000;
@@ -156,6 +157,7 @@ async function procesar(entrada, opts = {}) {
     senales,
   };
   fs.writeFileSync(path.join(salida, 'resultados.json'), JSON.stringify(resultado, null, 1));
+  if (opts.json) console.log(JSON.stringify({ fin: true, senales: senales.length, conCodigo: senales.filter(s => s.identificada).length, luces: fin.stats.lights }));
   console.log(`Hecho en ${fmt((Date.now() - t0) / 1000)}: ${senales.length} señales (${fin.stats.lights} luces descartadas), ${senales.filter(s => s.identificada).length} con código. Resultado en ${salida}`);
   return resultado;
 }

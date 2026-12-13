@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoadSign · Motor</title>
+<style>
+  :root { --bg:#101418; --card:#1a2027; --line:#2a323c; --txt:#e8edf2; --dim:#93a0ad; --acc:#f5c518; --ok:#3ecf8e; --err:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--txt); }
+  header { padding:14px 16px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  header h1 { font-size:17px; margin:0; }
+  main { padding:12px 16px 40px; max-width:900px; margin:0 auto; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; margin:10px 0; }
+  .dim { color:var(--dim); font-size:13px; }
+  button, .btn { background:var(--acc); color:#111; border:0; border-radius:8px; padding:9px 14px; font-weight:600; font-size:14px; cursor:pointer; }
+  button.sec { background:transparent; color:var(--txt); border:1px solid var(--line); }
+  button.del { background:transparent; color:var(--err); border:1px solid var(--line); }
+  button:disabled { opacity:.5; }
+  input[type=text], input[type=password] { width:100%; padding:9px; border-radius:8px; border:1px solid var(--line); background:#0c1014; color:var(--txt); font-size:15px; }
+  .bar { height:6px; background:#0c1014; border-radius:3px; overflow:hidden; margin-top:6px; }
+  .bar > i { display:block; height:100%; background:var(--acc); width:0; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
+  .st { font-size:12px; padding:2px 8px; border-radius:10px; border:1px solid var(--line); }
+  .st.procesado { color:var(--ok); border-color:var(--ok); }
+  .st.error { color:var(--err); border-color:var(--err); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:10px; }
+  .sig { background:#0c1014; border:1px solid var(--line); border-radius:8px; padding:6px; font-size:13px; }
+  .sig img { width:100%; height:120px; object-fit:contain; background:#000; border-radius:4px; }
+  .sig b { display:block; margin-top:4px; }
+  a { color:var(--acc); }
+  #files { display:none; }
+</style>
+</head>
+<body>
+<header><h1>RoadSign · Motor del PC</h1><span class="dim" id="estado"></span></header>
+<main>
+  <div class="card" id="login" hidden>
+    <p>Escribe el token del motor (está en <code>config.json</code> del PC).</p>
+    <input type="password" id="token" autocomplete="off">
+    <p><button id="entrar">Entrar</button></p>
+  </div>
+
+  <div id="app" hidden>
+    <div class="card">
+      <div class="row">
+        <div><b>Subir recorrido</b><div class="dim">Vídeo descargado de la app (recorrido_….mp4) y su GPS (…_gps.json). Si se corta, vuelve a elegirlos: sigue donde se quedó.</div></div>
+        <label class="btn" for="files">Elegir archivos</label>
+        <input type="file" id="files" multiple accept="video/mp4,video/webm,application/json,.json,.mp4,.webm">
+      </div>
+      <div id="subidas"></div>
+    </div>
+    <div id="lista"></div>
+    <div id="detalle" hidden></div>
+  </div>
+</main>
+<script>
+'use strict';
+const TROZO = 8 * 1024 * 1024;
+const $ = id => document.getElementById(id);
+let token = '';
+{ const h = new URLSearchParams(location.hash.slice(1)); if (h.get('t')) { localStorage.setItem('rs_motor_token', h.get('t')); history.replaceState(null, '', location.pathname); } }
+token = localStorage.getItem('rs_motor_token') || '';
+
+async function api(ruta, opts = {}) {
+  const r = await fetch('api/' + ruta, Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + token }, opts.headers || {}) }));
+  if (r.status === 401) { pedirToken(); throw new Error('token incorrecto'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; e.body = j; throw e; }
+  return j;
+}
+function pedirToken() { $('login').hidden = false; $('app').hidden = true; }
+$('entrar').onclick = () => { token = $('token').value.trim(); localStorage.setItem('rs_motor_token', token); iniciar(); };
+
+const fmtB = b => b >= 1e9 ? (b / 1e9).toFixed(2).replace('.', ',') + ' GB' : Math.round(b / 1e6) + ' MB';
+const fmtT = s => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// Agrupa los archivos elegidos por recorrido: recorrido_<id>.mp4 y recorrido_<id>_gps.json
+function idDe(nombre) {
+  const base = nombre.replace(/\.(mp4|webm|json)$/i, '').replace(/_gps$/i, '').replace(/^recorrido_/, '');
+  return base.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || ('subida_' + Date.now());
+}
+$('files').onchange = async (ev) => {
+  const files = [...ev.target.files]; ev.target.value = '';
+  const grupos = {};
+  for (const f of files) (grupos[idDe(f.name)] ||= []).push(f);
+  for (const [id, fs] of Object.entries(grupos)) await subirRecorrido(id, fs);
+  refrescar();
+};
+
+async function subirRecorrido(id, files) {
+  const div = document.createElement('div');
+  div.className = 'card';
+  $('subidas').prepend(div);
+  const total = files.reduce((a, f) => a + f.size, 0);
+  let hecho = 0;
+  const pintar = (msg) => { div.innerHTML = `<div class="row"><b>${esc(id)}</b><span class="dim">${esc(msg)}</span></div><div class="bar"><i style="width:${(100 * hecho / total).toFixed(1)}%"></i></div>`; };
+  files.sort((a, b) => a.size - b.size);   // primero el GPS, que es pequeño
+  try {
+    for (const f of files) {
+      const nombre = f.name.replace(/[^A-Za-z0-9_.-]/g, '_');
+      const ruta = `recorridos/${encodeURIComponent(id)}/archivos/${encodeURIComponent(nombre)}`;
+      let st = await api(ruta);
+      if (st.completo && st.recibidos === f.size) { hecho += f.size; pintar(nombre + ' ya estaba'); continue; }
+      let off = st.recibidos <= f.size ? st.recibidos : 0;
+      if (st.completo) off = 0;
+      const base = hecho;
+      let fallos = 0;
+      while (off < f.size) {
+        const fin = Math.min(f.size, off + TROZO);
+        hecho = base + off;
+        pintar(`${nombre}: ${fmtB(off)} de ${fmtB(f.size)}`);
+        try {
+          const r = await api(`${ruta}?offset=${off}`, { method: 'PUT', body: f.slice(off, fin) });
+          off = r.recibidos; fallos = 0;
+        } catch (e) {
+          if (e.status === 409 && e.body && Number.isFinite(e.body.recibidos)) { off = e.body.recibidos; continue; }
+          if (++fallos > 20) throw e;
+          pintar(`sin conexión, reintento ${fallos}…`);
+          await new Promise(r => setTimeout(r, Math.min(30000, 1000 * 2 ** Math.min(fallos, 5))));
+          try { off = (await api(ruta)).recibidos; } catch {}
+        }
+      }
+      await api(`${ruta}/fin?bytes=${f.size}`, { method: 'POST' });
+      hecho = base + f.size;
+    }
+    pintar('subido, en cola para procesar');
+    await api(`recorridos/${encodeURIComponent(id)}/procesar`, { method: 'POST' });
+  } catch (e) {
+    pintar('error: ' + e.message + ' (vuelve a elegir los archivos para seguir)');
+  }
+}
+
+async function refrescar() {
+  let est, lista;
+  try { [est, lista] = await Promise.all([api('estado'), api('recorridos')]); }
+  catch (e) { $('estado').textContent = 'sin conexión'; return; }
+  $('login').hidden = true; $('app').hidden = false;
+  $('estado').textContent = est.libreBytes ? fmtB(est.libreBytes) + ' libres' : '';
+  $('lista').innerHTML = lista.length ? lista.map(r => {
+    const v = r.archivos.filter(a => /\.(mp4|webm)$/i.test(a.nombre));
+    const bytes = r.archivos.reduce((a, f) => a + f.bytes, 0);
+    let extra = '';
+    if (r.estado === 'procesando') extra = `<div class="bar"><i style="width:${(100 * (r.progreso || 0)).toFixed(1)}%"></i></div><div class="dim">${Math.round(100 * (r.progreso || 0))} % · ${r.posibles ?? 0} posibles señales${r.quedanS != null ? ' · quedan unos ' + fmtT(r.quedanS) : ''}</div>`;
+    if (r.estado === 'procesado' && r.resumen) extra = `<div class="dim">${r.resumen.senales} señales para revisar (${r.resumen.conCodigo} con código, ${r.resumen.luces} luces descartadas)</div>`;
+    if (r.estado === 'error') extra = `<div class="dim" style="color:var(--err)">${esc(r.error)}</div>`;
+    return `<div class="card"><div class="row"><div><b>${esc(r.id)}</b> <span class="st ${esc(r.estado.replace(' ', '-'))}">${esc(r.estado)}</span>
+      <div class="dim">${v.length ? '' : 'sin vídeo · '}${fmtB(bytes)}${r.archivos.some(a => /json$/i.test(a.nombre)) ? ' · con GPS' : ' · sin GPS'}</div></div>
+      <div>${r.estado === 'procesado' ? `<button data-ver="${esc(r.id)}">Ver</button> ` : ''}${['subido', 'error', 'procesado'].includes(r.estado) ? `<button class="sec" data-proc="${esc(r.id)}">${r.estado === 'procesado' ? 'Volver a procesar' : 'Procesar'}</button> ` : ''}<button class="del" data-del="${esc(r.id)}">Borrar</button></div></div>${extra}</div>`;
+  }).join('') : '<p class="dim">Todavía no hay recorridos.</p>';
+}
+
+$('lista').onclick = async (ev) => {
+  const b = ev.target.closest('button'); if (!b) return;
+  try {
+    if (b.dataset.ver) return ver(b.dataset.ver);
+    if (b.dataset.proc) await api(`recorridos/${encodeURIComponent(b.dataset.proc)}/procesar`, { method: 'POST' });
+    if (b.dataset.del && confirm('¿Borrar el recorrido ' + b.dataset.del + ' y sus resultados del PC?')) await api(`recorridos/${encodeURIComponent(b.dataset.del)}`, { method: 'DELETE' });
+  } catch (e) { alert(e.message); }
+  refrescar();
+};
+
+async function ver(id) {
+  const r = await api(`recorridos/${encodeURIComponent(id)}/resultado/resultados.json`);
+  const img = s => `api/recorridos/${encodeURIComponent(id)}/resultado/${s.recorte}?t=${encodeURIComponent(token)}`;
+  const d = $('detalle');
+  d.hidden = false; $('lista').hidden = true;
+  d.innerHTML = `<div class="row"><button class="sec" id="volver">← Volver</button><span class="dim">${esc(r.recorrido)} · ${r.senales.length} señales · ${fmtT(r.video.duracion)} de vídeo · procesado en ${fmtT(r.stats.analisisS + r.stats.identificacionS)}</span></div>
+    <p class="dim">${esc(r.nota)}. Las que no tienen código hay que revisarlas.</p>
+    <div class="grid">${r.senales.map(s => `<div class="sig"><img loading="lazy" src="${img(s)}" alt="">
+      <b>${s.codigo ? esc(s.codigo) + (s.valor != null ? ' ' + esc(s.valor) : '') : 'Sin código'}</b>
+      <div class="dim">${esc(s.etiqueta || (s.etiquetaModelo ? '¿' + s.etiquetaModelo + '?' : ''))}${s.confianzaId != null ? ' · ' + Math.round(s.confianzaId * 100) + ' %' : ''}</div>
+      <div class="dim">${fmtT(s.tVideo)}${s.gps ? ` · <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${s.gps.lat}&mlon=${s.gps.lng}#map=19/${s.gps.lat}/${s.gps.lng}">mapa</a>` : ''}</div></div>`).join('')}</div>`;
+  $('volver').onclick = () => { d.hidden = true; $('lista').hidden = false; };
+}
+
+function iniciar() { if (!token) return pedirToken(); refrescar(); }
+iniciar();
+setInterval(() => { if (token && $('detalle').hidden) refrescar(); }, 5000);
+</script>
+</body>
+</html>

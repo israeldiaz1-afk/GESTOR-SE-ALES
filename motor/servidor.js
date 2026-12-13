@@ -1,0 +1,237 @@
+#!/usr/bin/env node
+'use strict';
+/* Servidor del motor: recibe recorridos (vídeo + GPS) desde el móvil u otro PC, los procesa
+   en cola, de uno en uno, y sirve los resultados.
+   Uso: node servidor.js [--datos I:\RoadSign] [--puerto 8787]
+   La primera vez crea config.json (junto a este archivo) con un token aleatorio. Todas las
+   llamadas a /api piden ese token (cabecera Authorization: Bearer <token> o ?t=<token>).
+   Subida reanudable por trozos: si se corta la conexión, se sigue desde el último byte recibido.
+
+   Datos:
+     <datos>/recorridos/<id>/   archivos subidos (recorrido_<id>.mp4, recorrido_<id>_gps.json…) y estado.json
+     <datos>/resultados/<id>/   resultados.json y recortes/ */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+
+const argv = process.argv.slice(2);
+const arg = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
+
+const CONFIG_FILE = path.join(__dirname, 'config.json');
+let config = {};
+try { config = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch {}
+if (!config.token) {
+  config.token = crypto.randomBytes(18).toString('base64url');
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 1));
+}
+const DATOS = path.resolve(arg('datos', config.datos || path.join(__dirname, 'datos')));
+const PUERTO = Number(arg('puerto', config.puerto || 8787));
+const REC = path.join(DATOS, 'recorridos');
+const RES = path.join(DATOS, 'resultados');
+fs.mkdirSync(REC, { recursive: true });
+fs.mkdirSync(RES, { recursive: true });
+
+const MAX_TROZO = 64 * 1024 * 1024;
+const okId = s => /^[A-Za-z0-9_-]{1,80}$/.test(s || '');
+const okNombre = s => /^[A-Za-z0-9_.-]{1,120}$/.test(s || '') && !s.startsWith('.') && /\.(mp4|webm|json)$/i.test(s);
+
+function log(...a) { console.log(new Date().toISOString().slice(0, 19).replace('T', ' '), ...a); }
+
+// ── Estado de cada recorrido ──
+const estadoFile = id => path.join(REC, id, 'estado.json');
+function leerEstado(id) { try { return JSON.parse(fs.readFileSync(estadoFile(id), 'utf8')); } catch { return null; } }
+function guardarEstado(id, patch) {
+  const e = Object.assign(leerEstado(id) || { id, creado: new Date().toISOString() }, patch, { actualizado: new Date().toISOString() });
+  fs.writeFileSync(estadoFile(id), JSON.stringify(e, null, 1));
+  return e;
+}
+function archivos(id) {
+  const dir = path.join(REC, id);
+  try {
+    return fs.readdirSync(dir).filter(f => f !== 'estado.json').map(f => {
+      const parcial = f.endsWith('.part');
+      return { nombre: parcial ? f.slice(0, -5) : f, bytes: fs.statSync(path.join(dir, f)).size, completo: !parcial };
+    });
+  } catch { return []; }
+}
+function listar() {
+  let ids = [];
+  try { ids = fs.readdirSync(REC).filter(okId); } catch {}
+  return ids.map(id => Object.assign({ id, estado: 'subiendo' }, leerEstado(id), { archivos: archivos(id) }))
+            .sort((a, b) => String(b.creado || '').localeCompare(String(a.creado || '')));
+}
+
+// ── Cola de proceso (un recorrido cada vez, en un proceso aparte) ──
+const cola = [];
+let actual = null;
+function encolar(id) {
+  if (actual === id || cola.includes(id)) return;
+  cola.push(id);
+  guardarEstado(id, { estado: 'en cola', progreso: 0, error: null });
+  siguiente();
+}
+function siguiente() {
+  if (actual || !cola.length) return;
+  const id = cola.shift();
+  actual = id;
+  const salida = path.join(RES, id);
+  guardarEstado(id, { estado: 'procesando', progreso: 0, inicioProceso: new Date().toISOString() });
+  log('procesando', id);
+  const p = spawn(process.execPath, [path.join(__dirname, 'procesar.js'), path.join(REC, id), '--salida', salida, '--json'],
+                  { cwd: __dirname, stdio: ['ignore', 'pipe', 'pipe'] });
+  let err = '', ultimo = 0, resumen = null;
+  p.stdout.setEncoding('utf8');
+  let buf = '';
+  p.stdout.on('data', d => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (!line.startsWith('{')) continue;
+      try {
+        const j = JSON.parse(line);
+        if (j.fin) resumen = j;
+        else if (Date.now() - ultimo > 3000) {
+          ultimo = Date.now();
+          const quedan = j.progreso > 0.02 ? Math.round(j.wall * (1 - j.progreso) / j.progreso) : null;
+          guardarEstado(id, { progreso: +j.progreso.toFixed(3), posibles: j.posibles, quedanS: quedan });
+        }
+      } catch {}
+    }
+  });
+  p.stderr.on('data', d => { err = (err + d).slice(-4000); });
+  p.on('close', code => {
+    if (code === 0) {
+      guardarEstado(id, { estado: 'procesado', progreso: 1, quedanS: 0, finProceso: new Date().toISOString(), resumen, avisos: err.trim() || null });
+      log('hecho', id, JSON.stringify(resumen));
+    } else {
+      guardarEstado(id, { estado: 'error', error: (err.trim().split('\n').slice(-3).join(' | ') || 'código ' + code) });
+      log('error', id, err.slice(-500));
+    }
+    actual = null;
+    siguiente();
+  });
+}
+// Al arrancar: lo que se quedó a medias vuelve a la cola
+for (const r of listar()) if (r.estado === 'en cola' || r.estado === 'procesando') encolar(r.id);
+
+// ── HTTP ──
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+  'Cross-Origin-Resource-Policy': 'cross-origin',
+};
+function enviar(res, code, body, tipo = 'application/json; charset=utf-8') {
+  res.writeHead(code, Object.assign({ 'Content-Type': tipo, 'Cache-Control': 'no-store' }, CORS));
+  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+}
+function autorizado(req, url) {
+  const h = req.headers.authorization || '';
+  const t = h.startsWith('Bearer ') ? h.slice(7) : url.searchParams.get('t');
+  if (!t) return false;
+  const a = Buffer.from(t), b = Buffer.from(config.token);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+const TIPOS = { '.json': 'application/json; charset=utf-8', '.jpg': 'image/jpeg', '.png': 'image/png', '.html': 'text/html; charset=utf-8' };
+
+async function manejar(req, res) {
+  const url = new URL(req.url, 'http://x');
+  const p = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+  if (req.method === 'OPTIONS') return enviar(res, 204, '');
+  if (p.length === 0 || (p.length === 1 && p[0] === 'index.html')) {
+    return enviar(res, 200, fs.readFileSync(path.join(__dirname, 'panel.html')), TIPOS['.html']);
+  }
+  if (p[0] !== 'api') return enviar(res, 404, { error: 'no existe' });
+  if (!autorizado(req, url)) return enviar(res, 401, { error: 'token incorrecto' });
+
+  // GET /api/estado
+  if (p[1] === 'estado' && req.method === 'GET') {
+    return enviar(res, 200, { ok: true, version: 1, procesando: actual, cola: cola.slice(), libreBytes: libre() });
+  }
+  if (p[1] !== 'recorridos') return enviar(res, 404, { error: 'no existe' });
+  // GET /api/recorridos
+  if (p.length === 2 && req.method === 'GET') return enviar(res, 200, listar());
+  const id = p[2];
+  if (!okId(id)) return enviar(res, 400, { error: 'id no válido' });
+  const dir = path.join(REC, id);
+
+  // GET /api/recorridos/:id
+  if (p.length === 3 && req.method === 'GET') {
+    if (!fs.existsSync(dir)) return enviar(res, 404, { error: 'no existe' });
+    return enviar(res, 200, Object.assign({ id }, leerEstado(id), { archivos: archivos(id) }));
+  }
+  // DELETE /api/recorridos/:id  (borra subida y resultados)
+  if (p.length === 3 && req.method === 'DELETE') {
+    if (actual === id) return enviar(res, 409, { error: 'se está procesando' });
+    const i = cola.indexOf(id); if (i >= 0) cola.splice(i, 1);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(path.join(RES, id), { recursive: true, force: true });
+    log('borrado', id);
+    return enviar(res, 200, { ok: true });
+  }
+  // POST /api/recorridos/:id/procesar
+  if (p[3] === 'procesar' && req.method === 'POST') {
+    const a = archivos(id);
+    if (!a.some(f => f.completo && /\.(mp4|webm)$/i.test(f.nombre))) return enviar(res, 409, { error: 'falta el vídeo completo' });
+    if (a.some(f => !f.completo)) return enviar(res, 409, { error: 'hay archivos a medio subir' });
+    encolar(id);
+    return enviar(res, 200, leerEstado(id));
+  }
+  // Archivos: GET (cuánto hay), PUT ?offset=N (añadir trozo), POST …/fin?bytes=N (cerrar)
+  if (p[3] === 'archivos' && okNombre(p[4])) {
+    const final = path.join(dir, p[4]), part = final + '.part';
+    const tam = f => { try { return fs.statSync(f).size; } catch { return -1; } };
+    if (p.length === 5 && req.method === 'GET') {
+      const c = tam(final);
+      return enviar(res, 200, c >= 0 ? { recibidos: c, completo: true } : { recibidos: Math.max(0, tam(part)), completo: false });
+    }
+    if (p.length === 5 && req.method === 'PUT') {
+      if (actual === id) return enviar(res, 409, { error: 'se está procesando' });
+      fs.mkdirSync(dir, { recursive: true });
+      if (!leerEstado(id)) guardarEstado(id, { estado: 'subiendo', origen: req.headers['user-agent'] || '' });
+      if (tam(final) >= 0) fs.renameSync(final, part);   // volver a subir un archivo ya cerrado
+      const actualB = Math.max(0, tam(part));
+      const offset = Number(url.searchParams.get('offset') || 0);
+      if (offset === 0 && actualB > 0) fs.truncateSync(part, 0);
+      else if (offset !== actualB) { req.resume(); return enviar(res, 409, { error: 'desfase', recibidos: actualB }); }
+      let n = 0, roto = false;
+      const ws = fs.createWriteStream(part, { flags: 'a' });
+      req.on('data', d => { n += d.length; if (n > MAX_TROZO && !roto) { roto = true; req.unpipe(ws); ws.end(); enviar(res, 413, { error: 'trozo demasiado grande' }); } });
+      req.pipe(ws);
+      ws.on('finish', () => { if (!roto) enviar(res, 200, { recibidos: tam(part) }); });
+      ws.on('error', e => { if (!roto) enviar(res, 500, { error: e.message }); });
+      req.on('aborted', () => ws.end());
+      return;
+    }
+    if (p[5] === 'fin' && req.method === 'POST') {
+      const esperado = Number(url.searchParams.get('bytes'));
+      const c = tam(part);
+      if (c < 0) return tam(final) >= 0 ? enviar(res, 200, { ok: true, recibidos: tam(final) }) : enviar(res, 404, { error: 'no hay datos' });
+      if (Number.isFinite(esperado) && esperado !== c) return enviar(res, 409, { error: 'tamaño distinto', recibidos: c });
+      fs.renameSync(part, final);
+      log('recibido', id, p[4], c, 'bytes');
+      guardarEstado(id, { estado: leerEstado(id)?.estado === 'subiendo' ? 'subido' : leerEstado(id)?.estado });
+      return enviar(res, 200, { ok: true, recibidos: c });
+    }
+  }
+  // GET /api/recorridos/:id/resultado/<ruta>  (resultados.json, recortes/x.jpg)
+  if (p[3] === 'resultado' && req.method === 'GET') {
+    const rel = p.slice(4).join('/') || 'resultados.json';
+    const f = path.resolve(RES, id, rel);
+    if (!f.startsWith(path.join(RES, id) + path.sep) || !fs.existsSync(f) || !fs.statSync(f).isFile()) return enviar(res, 404, { error: 'no existe' });
+    return enviar(res, 200, fs.readFileSync(f), TIPOS[path.extname(f).toLowerCase()] || 'application/octet-stream');
+  }
+  enviar(res, 404, { error: 'no existe' });
+}
+
+function libre() { try { const s = fs.statfsSync(DATOS); return s.bavail * s.bsize; } catch { return null; } }
+
+http.createServer((req, res) => {
+  manejar(req, res).catch(e => { log('error', e.stack || e); try { enviar(res, 500, { error: e.message }); } catch {} });
+}).listen(PUERTO, () => {
+  log(`Motor RoadSign escuchando en el puerto ${PUERTO}. Datos en ${DATOS}`);
+  log(`Token: ${config.token}  (en config.json)`);
+});
