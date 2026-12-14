@@ -198,7 +198,38 @@ const RouteLog = (() => {
     return !!f && (f.red >= LIGHT_RED || f.green >= LIGHT_GREEN) && f.white < LIGHT_MAX_WHITE;
   }
 
-  return { lightFeatures, isLight, GPS_OFFSET_S, tileLayout, tileGrid, mergeDetections, positionAt,
+  /* Objetos fijos en la imagen (capó, salpicadero, reflejos en el parabrisas): la misma caja
+     aparece una y otra vez en el mismo sitio a lo largo del recorrido. Una señal real no se repite
+     en la misma posición de la imagen en momentos muy separados.
+     items: [{ id, bbox:[x,y,w,h], t (s), conCodigo }]. Devuelve los id que hay que descartar:
+     los de grupos de ≥ minGrupo cajas con IoU ≥ iou entre sí, repartidas en ≥ minSpanS segundos.
+     Nunca descarta una señal con código ni cajas pequeñas (< minArea px²), porque las señales
+     lejanas se amontonan cerca del punto de fuga y podrían coincidir por casualidad. */
+  function fixedInImage(items, { iou = 0.5, minGrupo = 3, minSpanS = 10, minArea = 2000 } = {}) {
+    const n = items.length, padre = items.map((_, i) => i);
+    const raiz = i => { while (padre[i] !== i) i = padre[i] = padre[padre[i]]; return i; };
+    const iouDe = (a, b) => {
+      const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]);
+      const x2 = Math.min(a[0] + a[2], b[0] + b[2]), y2 = Math.min(a[1] + a[3], b[1] + b[3]);
+      const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+      return inter / (a[2] * a[3] + b[2] * b[3] - inter || 1);
+    };
+    const vale = it => it.bbox && it.bbox[2] * it.bbox[3] >= minArea;
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++)
+      if (vale(items[i]) && vale(items[j]) && iouDe(items[i].bbox, items[j].bbox) >= iou) padre[raiz(i)] = raiz(j);
+    const grupos = new Map();
+    items.forEach((it, i) => { const r = raiz(i); (grupos.get(r) || grupos.set(r, []).get(r)).push(it); });
+    const fuera = [];
+    for (const g of grupos.values()) {
+      if (g.length < minGrupo) continue;
+      const ts = g.map(x => x.t);
+      if (Math.max(...ts) - Math.min(...ts) < minSpanS) continue;
+      for (const x of g) if (!x.conCodigo) fuera.push(x.id);
+    }
+    return fuera;
+  }
+
+  return { lightFeatures, isLight, fixedInImage, GPS_OFFSET_S, tileLayout, tileGrid, mergeDetections, positionAt,
            MIMES, BITRATE, KEYFRAME_MS, SEGMENT_S, MIN_FREE, pickMime, extFor, routeId, gpsSample, summarize,
            formatDuration, formatBytes, minutesLeft, segmentName, isSegment };
 })();

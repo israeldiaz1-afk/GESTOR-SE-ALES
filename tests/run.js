@@ -481,6 +481,22 @@ test('tileGrid: rejilla fina de 600 en 1080×1920 → 2×4 teselas que cubren to
   assert.strictEqual(Math.max(...g.map(t => t.x + t.s)), 1080);
   assert.strictEqual(Math.max(...g.map(t => t.y + t.s)), 1920);
 });
+test('fixedInImage: la caja del capó repetida todo el recorrido se descarta; señales y cajas pequeñas no', () => {
+  const capo = (id, t, dx = 0) => ({ id, t, bbox: [130 + dx, 1740, 275, 180], conCodigo: false });
+  const items = [
+    capo('a', 4), capo('b', 44, -5), capo('c', 79, 3), capo('d', 99, -10),
+    { id: 'stop', t: 60, bbox: [140, 1735, 270, 185], conCodigo: true },        // misma zona pero con código
+    { id: 'p1', t: 5, bbox: [700, 930, 30, 30], conCodigo: false },              // lejanas, junto al punto de fuga
+    { id: 'p2', t: 50, bbox: [702, 931, 30, 30], conCodigo: false },
+    { id: 'p3', t: 90, bbox: [701, 929, 30, 30], conCodigo: false },
+    { id: 'x1', t: 10, bbox: [410, 1362, 76, 54], conCodigo: false },            // solo dos veces
+    { id: 'x2', t: 30, bbox: [412, 1362, 76, 53], conCodigo: false },
+    { id: 'y1', t: 10, bbox: [600, 500, 80, 80], conCodigo: false },             // tres veces pero en 4 s
+    { id: 'y2', t: 12, bbox: [600, 500, 80, 80], conCodigo: false },
+    { id: 'y3', t: 14, bbox: [600, 500, 80, 80], conCodigo: false },
+  ];
+  assert.strictEqual(JSON.stringify(RouteLog.fixedInImage(items).sort()), '["a","b","c","d"]');
+});
 test('SignTracker con 3 votos: guarda ventanas de fotogramas separados para votar', () => {
   SignTracker.reset(); SignTracker.setMinSize(0.012); SignTracker.setIdVotes(3);
   let t = 1000;

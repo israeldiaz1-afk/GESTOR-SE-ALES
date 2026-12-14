@@ -162,7 +162,7 @@ async function refrescar() {
     const bytes = r.archivos.reduce((a, f) => a + f.bytes, 0);
     let extra = '';
     if (r.estado === 'procesando') extra = `<div class="bar"><i style="width:${(100 * (r.progreso || 0)).toFixed(1)}%"></i></div><div class="dim">${Math.round(100 * (r.progreso || 0))} % · ${r.posibles ?? 0} posibles señales${r.quedanS != null ? ' · quedan unos ' + fmtT(r.quedanS) : ''}</div>`;
-    if (r.estado === 'procesado' && r.resumen) extra = `<div class="dim">${r.resumen.senales} señales (${r.resumen.conCodigo} con código, ${r.resumen.luces} luces descartadas)${r.revision ? ` · revisadas ${r.revision.revisadas} de ${r.resumen.senales}${r.revision.faltan ? ', ' + r.revision.faltan + ' que faltan' : ''}` : ' · sin revisar'}</div>`;
+    if (r.estado === 'procesado' && r.resumen) extra = `<div class="dim">${r.resumen.senales} señales (${r.resumen.conCodigo} con código, ${r.resumen.luces} luces${r.resumen.fijas ? ' y ' + r.resumen.fijas + ' cajas fijas' : ''} descartadas)${r.revision ? ` · revisadas ${r.revision.revisadas} de ${r.resumen.senales}${r.revision.faltan ? ', ' + r.revision.faltan + ' que faltan' : ''}` : ' · sin revisar'}</div>`;
     if (r.estado === 'error') extra = `<div class="dim" style="color:var(--err)">${esc(r.error)}</div>`;
     return `<div class="card"><div class="row"><div><b>${esc(r.id)}</b> <span class="st ${esc(r.estado.replace(' ', '-'))}">${esc(r.estado)}</span>
       <div class="dim">${v.length ? '' : 'sin vídeo · '}${fmtB(bytes)}${r.archivos.some(a => /json$/i.test(a.nombre)) ? ' · con GPS' : ' · sin GPS'}</div></div>
@@ -201,8 +201,14 @@ async function ver(id) {
   let aviso = '';
   if (prev && prev.procesado === r.procesado) Object.assign(rev, { senales: prev.senales || {}, faltan: prev.faltan || [] });
   else if (prev && prev.procesado) {
-    aviso = `<p class="dim" style="color:var(--acc)">Este recorrido se volvió a procesar después de tu última revisión. La revisión anterior queda guardada aparte; aquí empiezas de cero. Las señales que faltan sí se conservan.</p>`;
+    // Recorrido procesado de nuevo: se conservan las marcas de las señales que siguen igual (mismo id y momento)
+    let n = 0;
+    for (const [k, v] of Object.entries(prev.senales || {})) {
+      const s = r.senales.find(x => String(x.id) === k);
+      if (s && Math.abs(s.tVideo - v.t) < 0.05) { rev.senales[k] = v; n++; }
+    }
     rev.faltan = prev.faltan || [];
+    aviso = `<p class="dim" style="color:var(--acc)">Este recorrido se volvió a procesar después de tu última revisión. Se mantienen ${n} marcas de señales que siguen igual; las nuevas o cambiadas están sin revisar. La revisión anterior queda guardada aparte.</p>`;
   }
   const img = s => `api/recorridos/${encodeURIComponent(id)}/resultado/${s.recorte}?t=${encodeURIComponent(token)}`;
   const d = $('detalle');
