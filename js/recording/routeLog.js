@@ -98,6 +98,19 @@ const RouteLog = (() => {
     return out;
   }
 
+  // Rejilla de teselas cuadradas de lado s (≤ lado menor) que cubre W×H con solape mínimo.
+  // Con s menor que el fotograma el detector (480) ve la imagen casi a resolución nativa.
+  function tileGrid(W, H, s, minOverlap = 0.15) {
+    s = Math.min(s, W, H);
+    const axis = L => {
+      const n = L <= s ? 1 : Math.ceil((L - s) / (s * (1 - minOverlap))) + 1;
+      return Array.from({ length: n }, (_, i) => n === 1 ? 0 : Math.round(i * (L - s) / (n - 1)));
+    };
+    const out = [];
+    for (const y of axis(H)) for (const x of axis(W)) out.push({ x, y, s });
+    return out;
+  }
+
   // Une las detecciones de todas las teselas (cajas ya en coordenadas del fotograma).
   // En el solape la misma señal sale dos veces, a veces cortada por el borde de una
   // tesela: se queda la de más puntuación si el IoU pasa de iou o si una contiene
@@ -185,7 +198,7 @@ const RouteLog = (() => {
     return !!f && (f.red >= LIGHT_RED || f.green >= LIGHT_GREEN) && f.white < LIGHT_MAX_WHITE;
   }
 
-  return { lightFeatures, isLight, GPS_OFFSET_S, tileLayout, mergeDetections, positionAt,
+  return { lightFeatures, isLight, GPS_OFFSET_S, tileLayout, tileGrid, mergeDetections, positionAt,
            MIMES, BITRATE, KEYFRAME_MS, SEGMENT_S, MIN_FREE, pickMime, extFor, routeId, gpsSample, summarize,
            formatDuration, formatBytes, minutesLeft, segmentName, isSegment };
 })();

@@ -101,7 +101,27 @@ async function procesar(entrada, opts = {}) {
   const size = W * H * 4;
   console.log(`Recorrido ${rec.id}: ${rec.videos.length} archivo(s), ${W}×${H}, ${fmt(dur)}, GPS ${gps.length} puntos, ${env.threads} hilos`);
 
-  const an = RouteProcessor.createAnalyser(W, H);
+  const fina = opts.fina === undefined ? 0 : Number(opts.fina) || 0;
+  const votos = opts.votos === undefined ? 1 : Number(opts.votos) || 1;
+  SignTracker.setIdVotes(votos);
+  const an = RouteProcessor.createAnalyser(W, H, { fine: fina });
+  // Cada señal se identifica y se guarda en cuanto sale de la imagen: la memoria no crece con la duración
+  fs.mkdirSync(path.join(salida, 'recortes'), { recursive: true });
+  const senales = [];
+  const closer = RouteProcessor.createCloser(gps, async (s) => {
+    const crop = `recortes/${s.id}.jpg`;
+    try { fs.writeFileSync(path.join(salida, crop), await s.crop.encode('jpeg', 92)); } catch (e) { log('warn', 'recorte ' + s.id + ': ' + e.message); }
+    s.crop = null;
+    senales.push({
+      id: s.id, codigo: s.codigo || null, valor: s.valor ?? null, etiqueta: s.etiqueta || null,
+      categoria: s.category || null, etiquetaModelo: s.modelLabel || null,
+      confianzaId: s.modelLabel && s.confidence != null ? +Number(s.confidence).toFixed(3) : null,
+      identificada: s.pendingId === false, revisar: !!s.revisar || s.pendingId !== false,
+      tVideo: +Number(s.tVideo).toFixed(2), vecesVista: s.timesDetected, calidad: +Number(s.qualityScore || 0).toFixed(3),
+      bbox: (s.bbox || []).map(Math.round), gps: s.gps, recorte: crop, votos: s.votos || undefined,
+    });
+  });
+  const posibles = () => closer.stats.signs + SignTracker.getActiveCount();
   const ff = spawn(FFMPEG, ['-v', 'error', '-nostdin', '-i', src, '-vf', `fps=${1 / paso}`, '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
                    { stdio: ['ignore', 'pipe', 'pipe'] });
   let ffErr = '';
@@ -115,14 +135,18 @@ async function procesar(entrada, opts = {}) {
     if (!buf) break;
     const t = k * paso;
     an.ctx.putImageData(new env.ImageData(new Uint8ClampedArray(buf.buffer, buf.byteOffset, size), W, H), 0, 0);
-    try { await an.analyse(t); } catch (e) { log('warn', 'análisis ' + t + ': ' + e.message); }
+    try { await an.analyse(t); await closer.closeTracks(t); } catch (e) { log('warn', 'análisis ' + t + ': ' + e.message); }
+    // Los lienzos y píxeles temporales viven fuera del montón de JS y el recolector no los ve:
+    // con --expose-gc se fuerza una recogida de vez en cuando (sus finalizadores van en el siguiente turno)
+    if (global.gc && k % 8 === 0) { global.gc(); await new Promise(r => setImmediate(r)); }
+    if (global.gc && k % 16 === 0) global.gc();
     k++;
-    if (opts.json && k % 16 === 0) console.log(JSON.stringify({ progreso: dur ? Math.min(1, t / dur) : 0, t, dur, posibles: SignTracker.getActiveCount(), ms: Math.round(an.msPerSample()), wall: (Date.now() - t0) / 1000 }));
+    if (opts.json && k % 16 === 0) console.log(JSON.stringify({ progreso: dur ? Math.min(1, t / dur) : 0, t, dur, posibles: posibles(), ms: Math.round(an.msPerSample()), wall: (Date.now() - t0) / 1000 }));
     if (Date.now() - lastPrint > 5000) {
       lastPrint = Date.now();
       const wall = (Date.now() - t0) / 1000;
       const left = dur > t ? (dur - t) * wall / Math.max(t, 0.1) : 0;
-      console.log(`  ${fmt(t)} de ${fmt(dur)} · ${SignTracker.getActiveCount()} posibles señales · ${Math.round(an.msPerSample())} ms por fotograma · quedan unos ${fmt(left)}`);
+      console.log(`  ${fmt(t)} de ${fmt(dur)} · ${posibles()} posibles señales · ${Math.round(an.msPerSample())} ms por fotograma · quedan unos ${fmt(left)}`);
     }
   }
   await new Promise(r => ff.exitCode !== null ? r() : ff.on('close', r));
@@ -130,21 +154,8 @@ async function procesar(entrada, opts = {}) {
   if (ffErr.trim()) log('warn', 'ffmpeg: ' + ffErr.trim().split('\n').slice(-3).join(' | '));
   const analisisS = (Date.now() - t0) / 1000;
 
-  const fin = await RouteProcessor.finalize(gps);
-  fs.mkdirSync(path.join(salida, 'recortes'), { recursive: true });
-  const senales = [];
-  for (const s of fin.signs) {
-    const crop = `recortes/${s.id}.jpg`;
-    try { fs.writeFileSync(path.join(salida, crop), await s.crop.encode('jpeg', 92)); } catch (e) { log('warn', 'recorte ' + s.id + ': ' + e.message); }
-    senales.push({
-      id: s.id, codigo: s.codigo || null, valor: s.valor ?? null, etiqueta: s.etiqueta || null,
-      categoria: s.category || null, etiquetaModelo: s.modelLabel || null,
-      confianzaId: s.modelLabel && s.confidence != null ? +Number(s.confidence).toFixed(3) : null,
-      identificada: s.pendingId === false, revisar: !!s.revisar || s.pendingId !== false,
-      tVideo: +Number(s.tVideo).toFixed(2), vecesVista: s.timesDetected, calidad: +Number(s.qualityScore || 0).toFixed(3),
-      bbox: (s.bbox || []).map(Math.round), gps: s.gps, recorte: crop,
-    });
-  }
+  await closer.closeTracks(Infinity);
+  const fin = { stats: { lights: closer.stats.lights, idS: closer.stats.idMs / 1000 } };
   senales.sort((a, b) => a.tVideo - b.tVideo);
   const resultado = {
     version: 1, motor: 'pc', appVersion: APP_CONFIG && APP_CONFIG.version, recorrido: rec.id,
@@ -153,7 +164,7 @@ async function procesar(entrada, opts = {}) {
     video: { archivos: rec.videos.map(v => path.basename(v)), ancho: W, alto: H, duracion: dur },
     stats: { analisis: an.samples, pasoS: paso, msPorAnalisis: Math.round(an.msPerSample()), analisisS: Math.round(analisisS),
              identificacionS: Math.round(fin.stats.idS), lucesDescartadas: fin.stats.lights, senales: senales.length,
-             hilos: env.threads },
+             hilos: env.threads, teselas: an.tiles.length, teselaFina: fina || null, votos },
     senales,
   };
   fs.writeFileSync(path.join(salida, 'resultados.json'), JSON.stringify(resultado, null, 1));
@@ -164,7 +175,7 @@ async function procesar(entrada, opts = {}) {
 
 if (require.main === module) {
   const a = args(process.argv.slice(2));
-  if (!a._[0]) { console.log('Uso: node procesar.js <vídeo o carpeta del recorrido> [--salida carpeta] [--paso 0.125] [--hilos N]'); process.exit(1); }
+  if (!a._[0]) { console.log('Uso: node procesar.js <vídeo o carpeta del recorrido> [--salida carpeta] [--paso 0.125] [--fina 540] [--votos 3] [--hilos N]'); process.exit(1); }
   procesar(a._[0], a).catch(e => { console.error('Error:', e.message); process.exit(1); });
 }
 

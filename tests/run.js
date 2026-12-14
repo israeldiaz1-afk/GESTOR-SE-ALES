@@ -251,10 +251,11 @@ vm.runInContext(`
   var fastQueue = [];   // resolvers pendientes de FastDetector.detect
   var yoloCalls = 0;
   var yoloNext = null;  // respuesta del identificador para la próxima llamada (si no, R-301 50 con 0,9)
+  var yoloSeq = [];     // respuestas para las siguientes llamadas, en orden
   const FastDetector = { load: async () => {}, isAvailable: () => true,
     detect: () => new Promise(r => fastQueue.push(r)) };
   const YoloDetector = { load: async () => {}, isAvailable: () => true, isReady: () => true,
-    detect: async () => { yoloCalls++; if (yoloNext) { const r = yoloNext; yoloNext = null; return r; }
+    detect: async () => { yoloCalls++; if (yoloSeq.length) return yoloSeq.shift(); if (yoloNext) { const r = yoloNext; yoloNext = null; return r; }
       return [{ label: 'forb_speed_over_50', score: 0.9, bbox: [0,0,10,10], classId: 1 }]; } };
   const ObjectDetector = { load: async () => {}, isReady: () => true, detect: () => [] };
 `, dctx);
@@ -339,6 +340,19 @@ atest('identifySigns con score < 0,5: sin código, para revisar y con sugerencia
   assert.strictEqual(out[0].signType, 'SEÑAL');
   assert.strictEqual(out[0].modelLabel, 'forb_speed_over_30');
   assert.ok(out[0].etiqueta.includes('¿'));
+});
+
+atest('identifySigns con 3 ventanas: gana la etiqueta con mayoría; sin mayoría, sin código', async () => {
+  const w = () => { const c = fakeCanvas(); c.width = 640; c.height = 640; return { canvas: c, box: [300, 300, 40, 40] }; };
+  const d = (label, score) => `[{ label: '${label}', score: ${score}, bbox: [300, 300, 40, 40], classId: 1 }]`;
+  vm.runInContext(`yoloSeq = [${d('prio_give_way', 0.95)}, ${d('prio_stop', 0.9)}, ${d('prio_stop', 0.8)}]`, dctx);
+  let out = await D.identifySigns([{ id: 1, crop: fakeCanvas(), idWins: [w(), w(), w()] }]);
+  assert.strictEqual(out[0].codigo, 'R-2');
+  assert.strictEqual(out[0].votos.ventanas, 3);
+  vm.runInContext(`yoloSeq = [${d('warn_cyclists', 0.6)}, ${d('warn_speed_bumper', 0.55)}, ${d('warn_tram', 0.66)}]`, dctx);
+  out = await D.identifySigns([{ id: 2, crop: fakeCanvas(), idWins: [w(), w(), w()], signType: 'SEÑAL' }]);
+  assert.strictEqual(out[0].codigo, null, 'tres etiquetas distintas: sin código');
+  assert.strictEqual(out[0].revisar, true);
 });
 
 // ── Grabación de recorridos (fase 1) ──
@@ -458,6 +472,25 @@ test('isLight: piloto rojo encendido fuera; STOP al sol y señal blanca dentro',
   assert.ok(!RouteLog.isLight(img(redLit, white, 0.3)));             // rojo brillante pero con blanco: señal
   assert.ok(!RouteLog.isLight(img([30, 60, 160], white, 0.3)));      // azul con blanco
   assert.ok(!RouteLog.isLight(img([230, 190, 40], dark, 0.2)));      // amarillo de obras: no es rojo
+});
+
+test('tileGrid: rejilla fina de 600 en 1080×1920 → 2×4 teselas que cubren todo', () => {
+  const g = RouteLog.tileGrid(1080, 1920, 600);
+  assert.strictEqual(g.length, 8);
+  assert.ok(g.every(t => t.s === 600 && t.x >= 0 && t.y >= 0 && t.x + 600 <= 1080 && t.y + 600 <= 1920));
+  assert.strictEqual(Math.max(...g.map(t => t.x + t.s)), 1080);
+  assert.strictEqual(Math.max(...g.map(t => t.y + t.s)), 1920);
+});
+test('SignTracker con 3 votos: guarda ventanas de fotogramas separados para votar', () => {
+  SignTracker.reset(); SignTracker.setMinSize(0.012); SignTracker.setIdVotes(3);
+  let t = 1000;
+  for (let i = 0; i < 10; i++, t += 125) feed([det(0.3 + i * 0.01, 0.5, 0.05 + i * 0.004)], t);
+  const s = SignTracker.getBestSigns()[0];
+  assert.ok(s.idWins && s.idWins.length === 3, 'ventanas: ' + (s.idWins && s.idWins.length));
+  SignTracker.setIdVotes(1);
+  SignTracker.reset();
+  for (let i = 0; i < 5; i++, t += 125) feed([det(0.5, 0.5, 0.1)], t);
+  assert.strictEqual(SignTracker.getBestSigns()[0].idWins, null);
 });
 
 load('js/recording/routeSender.js');

@@ -146,26 +146,44 @@ const Detector = (() => {
     return bw * bh > 0 ? (ix * iy) / (bw * bh) : 0;
   }
 
-  async function identifySigns(signs, onProgress) {
+  async function identifySigns(signs, onProgress, opts = {}) {
     if (!_useYolo) return signs; // sin identificador, devolver tal cual
     const out = [];
     for (const s of signs) {
       if (onProgress) { try { onProgress(out.length, signs.length); } catch {} }
       let identified = { ...s };
       try {
-        // Preferir la ventana a resolución nativa (con contexto); si no hay, el recorte
-        const useWin = s.idWin && s.idWin.width && s.idBox;
-        const src = useWin ? s.idWin : s.crop;
-        if (src && src.width) {
-          let raw = await YoloDetector.detect(src, 0.25, 0.45);
+        // Preferir la ventana a resolución nativa (con contexto); si no hay, el recorte.
+        // Con varias ventanas (motor del PC) se identifica en cada una y se vota: gana la
+        // etiqueta con más puntuación sumada, y su confianza es la mejor de sus votos.
+        const wins = (s.idWins && s.idWins.length > 1) ? s.idWins
+                   : (s.idWin && s.idWin.width && s.idBox) ? [{ canvas: s.idWin, box: s.idBox }]
+                   : (s.crop && s.crop.width) ? [{ canvas: s.crop, box: null }] : [];
+        const votes = new Map();
+        for (const w of wins) {
+          let r = await YoloDetector.detect(w.canvas, 0.25, 0.45);
           // En la ventana puede haber otras señales: solo las que cubren la caja de esta
-          if (useWin) raw = raw.filter(d => _overlap(d.bbox, s.idBox) > ID_MIN_OVERLAP);
+          if (w.box) r = r.filter(d => _overlap(d.bbox, w.box) > ID_MIN_OVERLAP);
+          if (!r.length) continue;
+          r.sort((a, b) => b.score - a.score);
+          const v = votes.get(r[0].label) || { det: r[0], sum: 0, n: 0 };
+          v.sum += r[0].score; v.n++;
+          if (r[0].score > v.det.score) v.det = r[0];
+          votes.set(r[0].label, v);
+        }
+        if (wins.length > 1) identified.votos = { ventanas: wins.length, etiquetas: [...votes].map(([l, v]) => `${l}×${v.n}`).join(' ') };
+        const ranked = [...votes.values()].sort((a, b) => b.sum - a.sum);
+        const raw = ranked.map(v => v.det);
+        // Con varias ventanas, el código solo se da si la etiqueta ganadora sale en al menos la
+        // mitad de ellas; si no, la señal queda para revisar con la sugerencia (mejor sin código
+        // que con uno equivocado)
+        const mayoria = wins.length < 2 || (ranked[0] && ranked[0].n >= Math.ceil(wins.length / 2));
+        {
           if (raw.length > 0) {
-            raw.sort((a,b) => b.score - a.score);
             const mapped = ClassMapper.map(raw[0]);
             identified.modelLabel = mapped.modelLabel;
             identified.confidence = raw[0].score;
-            if (raw[0].score >= ID_MIN_SCORE) {
+            if (raw[0].score >= ID_MIN_SCORE && mayoria) {
               identified.signType   = mapped.signType;
               identified.category   = mapped.category;
               identified.color      = mapped.color;
@@ -185,12 +203,13 @@ const Detector = (() => {
         }
       } catch(e) { Logger.warn('identify:', e); }
       // La ventana ya no hace falta: liberar memoria
-      identified.idWin = null;
+      identified.idWin = null; identified.idWins = null;
       if (s.idWin) s.idWin = null;
+      s.idWins = null;
       out.push(identified);
     }
     if (onProgress) { try { onProgress(out.length, signs.length); } catch {} }
-    try { SignTracker.releaseWindows(); } catch {}
+    if (!opts.keepWindows) { try { SignTracker.releaseWindows(); } catch {} }
     return out;
   }
 

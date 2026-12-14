@@ -77,7 +77,10 @@ function siguiente() {
   const salida = path.join(RES, id);
   guardarEstado(id, { estado: 'procesando', progreso: 0, inicioProceso: new Date().toISOString() });
   log('procesando', id);
-  const p = spawn(process.execPath, [path.join(__dirname, 'procesar.js'), path.join(REC, id), '--salida', salida, '--json'],
+  // Ajustes del motor (config.json): rejilla fina de teselas y ventanas para votar
+  const extra = ['--fina', String(config.fina ?? 600), '--votos', String(config.votos ?? 3)];
+  if (config.paso) extra.push('--paso', String(config.paso));
+  const p = spawn(process.execPath, ['--expose-gc', path.join(__dirname, 'procesar.js'), path.join(REC, id), '--salida', salida, '--json', ...extra],
                   { cwd: __dirname, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '', ultimo = 0, resumen = null;
   p.stdout.setEncoding('utf8');

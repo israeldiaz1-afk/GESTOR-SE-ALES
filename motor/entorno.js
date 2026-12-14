@@ -19,6 +19,44 @@ const SCRIPTS = [
   'js/recording/routeLog.js', 'js/recording/routeProcessor.js',
 ];
 
+/* @napi-rs/canvas dibuja un lienzo en otro de forma diferida: el destino guarda una instantánea
+   del lienzo de origen entero. Cada recorte o ventana que conserva el seguimiento retenía así un
+   fotograma completo (8 MB) y el motor llegaba a varios GB. Aquí, si el origen es otro lienzo,
+   se copian solo los píxeles de la zona (getImageData) y se dibuja desde una copia de ese tamaño. */
+function lienzo(w = 300, h = 150) {
+  const c = createCanvas(w, h);
+  const getContext = c.getContext.bind(c);
+  let wrapped = null;
+  c.getContext = (...a) => {
+    const ctx = getContext(...a);
+    if (wrapped) return wrapped;
+    const draw = ctx.drawImage.bind(ctx);
+    ctx.drawImage = (src, ...r) => {
+      if (!src || !src.__lienzo) return draw(src, ...r);
+      let sx = 0, sy = 0, sw = src.width, sh = src.height, dx, dy, dw, dh;
+      if (r.length === 2) { [dx, dy] = r; dw = sw; dh = sh; }
+      else if (r.length === 4) { [dx, dy, dw, dh] = r; }
+      else { [sx, sy, sw, sh, dx, dy, dw, dh] = r; }
+      // Limitar la zona al origen (drawImage recorta; getImageData no)
+      const x0 = Math.max(0, Math.floor(sx)), y0 = Math.max(0, Math.floor(sy));
+      const x1 = Math.min(src.width, Math.ceil(sx + sw)), y1 = Math.min(src.height, Math.ceil(sy + sh));
+      if (x1 <= x0 || y1 <= y0) return;
+      const px = src.getContext('2d').getImageData(x0, y0, x1 - x0, y1 - y0);
+      const exact = x0 === sx && y0 === sy && x1 - x0 === sw && y1 - y0 === sh && dw === sw && dh === sh &&
+                    Number.isInteger(dx) && Number.isInteger(dy);
+      if (exact) return ctx.putImageData(px, dx, dy);
+      const tmp = createCanvas(x1 - x0, y1 - y0);
+      tmp.getContext('2d').putImageData(px, 0, 0);
+      const kx = dw / sw, ky = dh / sh;
+      return draw(tmp, 0, 0, x1 - x0, y1 - y0, dx + (x0 - sx) * kx, dy + (y0 - sy) * ky, (x1 - x0) * kx, (y1 - y0) * ky);
+    };
+    wrapped = ctx;
+    return ctx;
+  };
+  c.__lienzo = true;
+  return c;
+}
+
 function crearEntorno({ hilos, log = () => {} } = {}) {
   const threads = hilos || Math.max(1, Math.min(os.cpus().length - 1, 8));
   const resolve = u => path.resolve(ROOT, String(u).replace(/^file:\/\/\/?/, '').replace(/^\.\//, ''));
@@ -49,7 +87,7 @@ function crearEntorno({ hilos, log = () => {} } = {}) {
 
   const sandbox = {
     console, setTimeout, clearTimeout, performance,
-    document: { createElement: () => createCanvas(300, 150), baseURI: 'file:///' + ROOT.replace(/\\/g, '/') + '/' },
+    document: { createElement: () => lienzo(), baseURI: 'file:///' + ROOT.replace(/\\/g, '/') + '/' },
     navigator: { hardwareConcurrency: os.cpus().length },
     fetch: fakeFetch, URL,
     Logger: { info: m => log('info', m), warn: (...a) => log('warn', a.join(' ')), error: (...a) => log('error', a.join(' ')) },
@@ -62,7 +100,7 @@ function crearEntorno({ hilos, log = () => {} } = {}) {
   // Detector.init carga además el detector de color, que el motor no usa
   vm.runInContext('var ObjectDetector = { load: async () => {}, isReady: () => true };', ctx);
   const get = n => vm.runInContext(n, ctx);
-  return { get, ImageData, createCanvas, threads, ROOT };
+  return { get, ImageData, createCanvas: lienzo, threads, ROOT };
 }
 
 module.exports = { crearEntorno };

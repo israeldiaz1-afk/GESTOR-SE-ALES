@@ -13,7 +13,13 @@ No hay código duplicado: si cambia la app, cambia el motor.
 
 ## Uso
 
-    node procesar.js <recorrido> [--salida carpeta] [--paso 0.125] [--hilos N]
+    node --expose-gc procesar.js <recorrido> [--salida carpeta] [--paso 0.125] [--fina 600] [--votos 3] [--hilos N]
+
+`--fina 600` añade una rejilla de teselas de 600 px (el detector ve casi a resolución nativa:
+más señales lejanas, unas 4 veces más lento). `--votos 3` identifica cada señal en 3 fotogramas
+y solo da el código si la misma etiqueta sale en al menos 2. El servidor usa los dos por defecto
+(se cambian en config.json: "fina", "votos", "paso"). Cada señal se identifica en cuanto sale de
+la imagen y se suelta su memoria, así que la RAM no crece con la duración del vídeo (~0,7 GB).
 
 `<recorrido>` es el vídeo descargado de la app (`recorrido_<id>.mp4`, con `recorrido_<id>_gps.json`
 al lado) o una carpeta con los trozos `video-0000.mp4…` y `gps.json` tal como los guarda la app.

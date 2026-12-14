@@ -42,12 +42,25 @@ const SignTracker = (() => {
   const ID_WIN = 640;         // lado de la ventana a resolución nativa para identificar (entrada del modelo de 55 clases)
 
   let _minHits = 3;           // apariciones mínimas para que salga en getBestSigns
+  // Ventanas de identificación por pista: 1 = solo la del mejor fotograma (móvil).
+  // En el PC se guardan más (de fotogramas separados al menos VOTE_GAP ms) para votar.
+  let _idVotes = 1;
+  const VOTE_GAP = 250;
+  // Ventanas descartadas que se reutilizan (crear y tirar lienzos de 640×640 en cada
+  // fotograma dispara la memoria en el motor del PC: el recolector los libera tarde)
+  const _pool = [];
+  function _drop(c) {
+    if (!c || !c.width) return;
+    if (_pool.length < 48) _pool.push(c);
+    else { try { c.width = 0; c.height = 0; } catch {} }
+  }
 
   // OPTIMIZACIÓN: canvas de nitidez reutilizable (singleton, se usa y descarta)
   let _sharpCanvas = null;
   let _sharpCtx = null;
 
   function reset() {
+    _pool.length = 0;
     _tracks = [];
     _nextId = 1;
   }
@@ -58,6 +71,7 @@ const SignTracker = (() => {
   let _minSizeRatio = 0.012;
   function setMinSize(ratio) { _minSizeRatio = ratio; }
   function setMinHits(n) { _minHits = Math.max(1, Math.round(n) || 1); }
+  function setIdVotes(n) { _idVotes = Math.max(1, Math.min(8, Math.round(n) || 1)); }
 
   // IoU de dos cajas [x,y,w,h]
   function _iou(a, b) {
@@ -110,7 +124,10 @@ const SignTracker = (() => {
 
     // Pistas cerradas con menos apariciones que el mínimo: no se evaluarán, liberar su ventana
     for (const t of _tracks) {
-      if (t.idWin && t.count < _minHits && (now - t.lastSeen) >= TRACK_TTL) t.idWin = null;
+      if (t.idWin && t.count < _minHits && (now - t.lastSeen) >= TRACK_TTL) {
+        _drop(t.idWin); t.idWin = null;
+        if (t.extraWins) { t.extraWins.forEach(e => _drop(e.canvas)); t.extraWins = null; }
+      }
     }
 
     // Candidatos: tracks vivos (vistos hace menos de TRACK_TTL), misma clase
@@ -171,6 +188,7 @@ const SignTracker = (() => {
         t.count++;
         // ¿Es mejor fotograma que el guardado?
         if (quality > t.bestScore) _setBest(t, det, quality, bboxFull, full, fullW, fullH, now);
+        else if (_idVotes > 1) _addExtra(t, quality, now, () => _extractWindow(full, bboxFull, fullW, fullH));
       } else {
         t = {
           id: _nextId++,
@@ -232,7 +250,31 @@ const SignTracker = (() => {
     return out;
   }
 
+  // Guarda una ventana más para votar: como mucho una por tramo de VOTE_GAP ms (fotogramas
+  // casi iguales no aportan), nunca del tramo del mejor fotograma, y las K-1 de más calidad
+  function _addExtra(t, q, now, make) {
+    const ex = t.extraWins || (t.extraWins = []);
+    const max = _idVotes - 1;
+    const b = Math.floor(now / VOTE_GAP);
+    const reject = () => { if (typeof make !== 'function') _drop(make.canvas); };
+    if (b === Math.floor((t.bestT ?? -1e9) / VOTE_GAP)) return reject();
+    const same = ex.findIndex(e => e.b === b);
+    if (same >= 0) {
+      if (ex[same].q >= q) return reject();
+      _drop(ex.splice(same, 1)[0].canvas);
+    } else if (ex.length >= max) {
+      let mi = 0; for (let i = 1; i < ex.length; i++) if (ex[i].q < ex[mi].q) mi = i;
+      if (ex[mi].q >= q) return reject();
+      _drop(ex.splice(mi, 1)[0].canvas);
+    }
+    const w = typeof make === 'function' ? make() : make;
+    ex.push({ canvas: w.canvas, box: w.box, q, t: now, b });
+  }
+
   function _setBest(t, det, quality, bboxFull, full, fullW, fullH, now) {
+    // La mejor anterior pasa a ser una ventana más para votar
+    const old = _idVotes > 1 && t.idWin ? { canvas: t.idWin, box: t.idBox, q: t.bestScore, t: t.bestT } : null;
+    if (!old && t.idWin) _drop(t.idWin);
     t.bestScore = quality;
     t.bestT = now;              // instante del mejor fotograma (en procesado, ms de vídeo)
     t.bestBboxFull = bboxFull;
@@ -242,6 +284,8 @@ const SignTracker = (() => {
     t.bestCrop = _extractCrop(full, bboxFull, fullW, fullH);
     const w = _extractWindow(full, bboxFull, fullW, fullH);
     t.idWin = w.canvas; t.idBox = w.box;
+    if (t.extraWins) { const bb = Math.floor(now / VOTE_GAP); t.extraWins = t.extraWins.filter(e => e.b !== bb || (_drop(e.canvas), false)); }
+    if (old) _addExtra(t, old.q, old.t, { canvas: old.canvas, box: old.box });
   }
 
   // Ventana para IDENTIFICAR: cuadrado de ID_WIN px del fotograma completo, a resolución
@@ -257,8 +301,9 @@ const SignTracker = (() => {
     const cx = x + w / 2, cy = y + h / 2;
     const x0 = Math.round(Math.min(Math.max(0, cx - sw / 2), fullW - sw));
     const y0 = Math.round(Math.min(Math.max(0, cy - sh / 2), fullH - sh));
-    const out = document.createElement('canvas');
-    out.width = sw; out.height = sh;
+    const pi = _pool.findIndex(c => c.width === sw && c.height === sh);
+    const out = pi >= 0 ? _pool.splice(pi, 1)[0] : document.createElement('canvas');
+    if (pi < 0) { out.width = sw; out.height = sh; }
     try { out.getContext('2d').drawImage(fullCanvas, x0, y0, sw, sh, 0, 0, sw, sh); } catch {}
     return { canvas: out, box: [x - x0, y - y0, w, h] };
   }
@@ -364,38 +409,62 @@ const SignTracker = (() => {
 
   // Devuelve todas las señales detectadas con su mejor imagen, ordenadas por
   // calidad. Filtra las vistas pocas veces (ruido): por defecto _minHits (3).
+  function _signOf(t) {
+    return {
+      id: `track_${t.id}`,
+      signType: t.signType,
+      category: t.category,
+      label: t.label,
+      classId: t.classId,
+      color: t.color,
+      codigo: t.codigo, valor: t.valor, etiqueta: t.etiqueta,
+      modelLabel: t.modelLabel, revisar: t.revisar,
+      bbox: t.bestBboxFull,          // coordenadas del frame completo
+      sourceW: t.sourceW,
+      sourceH: t.sourceH,
+      crop: t.bestCrop,
+      idWin: t.idWin, idBox: t.idBox,
+      idWins: _idVotes > 1 && t.idWin ? [{ canvas: t.idWin, box: t.idBox }, ...(t.extraWins || []).map(e => ({ canvas: e.canvas, box: e.box }))] : null,
+      confidence: t.confidence,
+      qualityScore: t.bestScore,
+      isHorizontal: t.isHorizontal,
+      timesDetected: t.count,
+      gps: t.gps,
+      ts: t.firstSeen,
+      bestT: t.bestT,
+    };
+  }
+
   function getBestSigns(minCount = _minHits) {
     return _tracks
-      .filter(t => t.count >= minCount)
+      .filter(t => t.count >= minCount && !t.taken)
       .sort((a, b) => b.bestScore - a.bestScore)
-      .map(t => ({
-        id: `track_${t.id}`,
-        signType: t.signType,
-        category: t.category,
-        label: t.label,
-        classId: t.classId,
-        color: t.color,
-        codigo: t.codigo, valor: t.valor, etiqueta: t.etiqueta,
-        modelLabel: t.modelLabel, revisar: t.revisar,
-        bbox: t.bestBboxFull,          // coordenadas del frame completo
-        sourceW: t.sourceW,
-        sourceH: t.sourceH,
-        crop: t.bestCrop,
-        idWin: t.idWin, idBox: t.idBox,
-        confidence: t.confidence,
-        qualityScore: t.bestScore,
-        isHorizontal: t.isHorizontal,
-        timesDetected: t.count,
-        gps: t.gps,
-        ts: t.firstSeen,
-        bestT: t.bestT,
-      }));
+      .map(_signOf);
+  }
+
+  /* Procesado largo (motor del PC): entrega las pistas ya cerradas (sin verse desde hace
+     TRACK_TTL, o todas con now = Infinity) con al menos minHits apariciones, una sola vez, y
+     suelta sus lienzos para que la memoria no crezca con la duración del recorrido. */
+  function takeClosed(now, minCount = _minHits) {
+    const out = [];
+    for (const t of _tracks) {
+      if (t.taken || t.count < minCount || (now - t.lastSeen) < TRACK_TTL) continue;
+      out.push(_signOf(t));
+      t.taken = true;
+      t.idWin = null; t.extraWins = null; t.bestCrop = null;
+    }
+    return out;
+  }
+
+  // Tras takeClosed: quita las pistas cerradas (ya no pueden recibir detecciones) (motor del PC)
+  function pruneClosed(now) {
+    _tracks = _tracks.filter(t => (now - t.lastSeen) < TRACK_TTL);
   }
 
   function getActiveCount() { return _tracks.length; }
 
   // Libera las ventanas de identificación (tras identificar ya no hacen falta)
-  function releaseWindows() { for (const t of _tracks) t.idWin = null; }
+  function releaseWindows() { for (const t of _tracks) { t.idWin = null; t.extraWins = null; } _pool.length = 0; }
 
-  return { reset, update, pruneStale, getBestSigns, getActiveCount, setMinSize, setMinHits, releaseWindows };
+  return { reset, update, pruneStale, getBestSigns, takeClosed, pruneClosed, getActiveCount, setMinSize, setMinHits, setIdVotes, releaseWindows };
 })();

@@ -30,14 +30,20 @@ const RouteProcessor = (() => {
 
   /* Analizador de fotogramas compartido por la app (vídeo en pantalla) y el motor de PC (ffmpeg).
      Quien lo usa dibuja el fotograma en an.ctx (W×H) y llama a an.analyse(t) con t en segundos. */
-  function createAnalyser(W, H) {
+  // opts.fine: lado de una segunda rejilla de teselas más pequeñas (p. ej. 540) para que el
+  // detector vea las señales lejanas casi a resolución nativa. Solo en el motor del PC.
+  function createAnalyser(W, H, opts = {}) {
     const full = document.createElement('canvas');
     full.width = W; full.height = H;
     const ctx = full.getContext('2d', { willReadFrequently: true });
-    const tiles = RouteLog.tileLayout(W, H);
-    const tile = document.createElement('canvas');
-    tile.width = tile.height = tiles[0].s;
-    const tctx = tile.getContext('2d');
+    const tiles = RouteLog.tileLayout(W, H).map(t => Object.assign({ fine: false }, t));
+    if (opts.fine && opts.fine < Math.min(W, H)) for (const t of RouteLog.tileGrid(W, H, opts.fine)) tiles.push(Object.assign({ fine: true }, t));
+    const canv = {};
+    const tileCanvas = sz => {
+      if (!canv[sz]) { const c = document.createElement('canvas'); c.width = c.height = sz; canv[sz] = { c, x: c.getContext('2d') }; }
+      return canv[sz];
+    };
+    const EDGE = 3;
     SignTracker.reset();
     let infMs = 0;
     const an = {
@@ -47,9 +53,17 @@ const RouteProcessor = (() => {
         const a0 = performance.now();
         let dets = [];
         for (const o of tiles) {
-          tctx.drawImage(full, o.x, o.y, o.s, o.s, 0, 0, o.s, o.s);
-          const raw = await FastDetector.detect(tile);
-          for (const d of raw) dets.push({ bbox: [d.bbox[0] + o.x, d.bbox[1] + o.y, d.bbox[2], d.bbox[3]], score: d.score });
+          const tc = tileCanvas(o.s);
+          tc.x.drawImage(full, o.x, o.y, o.s, o.s, 0, 0, o.s, o.s);
+          const raw = await FastDetector.detect(tc.c);
+          for (const d of raw) {
+            const [bx, by, bw, bh] = d.bbox;
+            // En la rejilla fina, una caja que toca un borde interior está cortada: ya la ve
+            // la tesela vecina (si es pequeña) o la rejilla gruesa (si es grande)
+            if (o.fine && ((bx < EDGE && o.x > 0) || (by < EDGE && o.y > 0) ||
+                           (bx + bw > o.s - EDGE && o.x + o.s < W) || (by + bh > o.s - EDGE && o.y + o.s < H))) continue;
+            dets.push({ bbox: [bx + o.x, by + o.y, bw, bh], score: d.score });
+          }
         }
         dets = RouteLog.mergeDetections(dets).map((d, i) => ({
           id: `p${an.samples}_${i}`, signType: 'SEÑAL', category: 'sin_identificar',
@@ -65,10 +79,8 @@ const RouteProcessor = (() => {
     return an;
   }
 
-  // Tras analizar todo: quita luces encendidas, identifica cada pista y la sitúa con el GPS
-  async function finalize(gps, onIdentify) {
-    const t1 = performance.now();
-    let best = SignTracker.getBestSigns();
+  // Quita las luces encendidas (pilotos, semáforos), identifica y sitúa con el GPS
+  async function _identify(best, gps, onIdentify, keepWindows) {
     const before = best.length;
     best = best.filter(s => {
       try {
@@ -78,13 +90,41 @@ const RouteProcessor = (() => {
       } catch { return true; }
     });
     const lights = before - best.length;
-    best = await Detector.identifySigns(best, onIdentify);
+    best = await Detector.identifySigns(best, onIdentify, { keepWindows });
     for (const s of best) {
       const tv = (s.bestT ?? s.ts) / 1000;
       s.tVideo = tv;
       s.gps = RouteLog.positionAt(gps || [], tv);
     }
-    return { signs: best, stats: { lights, idS: (performance.now() - t1) / 1000 } };
+    return { best, lights };
+  }
+
+  // Tras analizar todo: identifica todas las pistas (móvil)
+  async function finalize(gps, onIdentify) {
+    const t1 = performance.now();
+    const r = await _identify(SignTracker.getBestSigns(), gps, onIdentify, false);
+    return { signs: r.best, stats: { lights: r.lights, idS: (performance.now() - t1) / 1000 } };
+  }
+
+  /* Procesado largo (motor del PC): cada pista se identifica en cuanto se cierra y se suelta
+     su memoria. Llamar a closeTracks(tSegundos) tras cada análisis y closeTracks(Infinity) al final.
+     onSign(señal) recibe cada señal ya identificada (con su recorte) para guardarla. */
+  function createCloser(gps, onSign) {
+    const st = { lights: 0, signs: 0, idMs: 0 };
+    return {
+      stats: st,
+      async closeTracks(t) {
+        const now = t === Infinity ? Infinity : t * 1000;
+        const closed = SignTracker.takeClosed(now);
+        if (closed.length) {
+          const t1 = performance.now();
+          const r = await _identify(closed, gps, null, true);
+          st.lights += r.lights; st.signs += r.best.length; st.idMs += performance.now() - t1;
+          for (const s of r.best) await onSign(s);
+        }
+        if (now !== Infinity) SignTracker.pruneClosed(now);
+      },
+    };
   }
 
   /* opts: { video (elemento <video> visible), blob, gps (registro), ctl ({paused, cancelled}),
@@ -157,5 +197,5 @@ const RouteProcessor = (() => {
     }
   }
 
-  return { run, createAnalyser, finalize, STEP_S, RATE };
+  return { run, createAnalyser, finalize, createCloser, STEP_S, RATE };
 })();
