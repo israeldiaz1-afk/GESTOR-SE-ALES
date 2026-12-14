@@ -27,6 +27,7 @@ const sandbox = {
   Logger: { info() {}, warn() {}, error() {} },
   Geo,
   navigator: {},
+  URL, URLSearchParams,
 };
 sandbox.window = sandbox;
 const ctx = vm.createContext(sandbox);
@@ -457,6 +458,25 @@ test('isLight: piloto rojo encendido fuera; STOP al sol y señal blanca dentro',
   assert.ok(!RouteLog.isLight(img(redLit, white, 0.3)));             // rojo brillante pero con blanco: señal
   assert.ok(!RouteLog.isLight(img([30, 60, 160], white, 0.3)));      // azul con blanco
   assert.ok(!RouteLog.isLight(img([230, 190, 40], dark, 0.2)));      // amarillo de obras: no es rojo
+});
+
+load('js/recording/routeSender.js');
+const RouteSender = get('RouteSender');
+console.log('Envío al PC');
+test('parseLink: enlace del PC con #t= → dirección y clave', () => {
+  const c = RouteSender.parseLink(' https://pc-x.tail1.ts.net:10000/#t=AbC_1-2 ');
+  assert.strictEqual(c.url, 'https://pc-x.tail1.ts.net:10000/');
+  assert.strictEqual(c.token, 'AbC_1-2');
+  assert.strictEqual(RouteSender.parseLink('https://pc/sub/index.html?t=K').url, 'https://pc/sub/');
+  assert.strictEqual(RouteSender.parseLink('https://pc/'), null);
+  assert.strictEqual(RouteSender.parseLink('no es un enlace'), null);
+  assert.strictEqual(RouteSender.parseLink('ftp://pc/#t=K'), null);
+});
+test('parseAppHash: #motor=<pc>&t=<clave> de la página del PC', () => {
+  const c = RouteSender.parseAppHash('#motor=' + encodeURIComponent('https://pc:10000/') + '&t=' + encodeURIComponent('a+b/c'));
+  assert.strictEqual(c.url, 'https://pc:10000/');
+  assert.strictEqual(c.token, 'a+b/c');
+  assert.strictEqual(RouteSender.parseAppHash('#t=x'), null);
 });
 
 (async () => {

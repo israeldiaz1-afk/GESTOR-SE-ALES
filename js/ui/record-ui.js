@@ -220,18 +220,94 @@ const RecordUI = (() => {
       const gpsTxt = g.n ? `${g.n} posiciones GPS${g.precision !== null && g.precision !== undefined ? ` · ±${String(g.precision).replace('.', ',')} m` : ''}` : 'sin GPS';
       const dur = r.duracion ? RouteLog.formatDuration(r.duracion) : '—';
       const est = r.estado || 'desconocido';
-      const proc = r.procesado ? ` · ${r.procesado.senales} señales` : '';
+      const proc = (r.procesado ? ` · ${r.procesado.senales} señales` : '') + (r.enviado ? ' · enviado al PC' : '');
+      const env = _sending[r.id];
       return `<div class="route-card" data-id="${escapeHtml(r.id)}">
         <div class="route-head"><strong>${fecha}</strong><span class="route-state route-${escapeHtml(est)}">${escapeHtml(ESTADOS[est] || est)}</span></div>
         <div class="route-meta">${dur} · ${RouteLog.formatBytes(r.bytes || 0)} · ${gpsTxt}${proc}</div>
         <div class="route-actions">
-          <button class="btn-primary btn-small" data-act="procesar">${est === 'procesado' ? 'Volver a procesar' : 'Procesar'}</button>
+          <button class="btn-primary btn-small" data-act="enviar"${env ? ' disabled' : ''}>${r.enviado ? 'Reenviar al PC' : 'Enviar al PC'}</button>
+          <button class="btn-secondary btn-small" data-act="procesar">${est === 'procesado' ? 'Volver a procesar en el móvil' : 'Procesar en el móvil'}</button>
           <button class="btn-secondary btn-small" data-act="video">Descargar vídeo</button>
           <button class="btn-secondary btn-small" data-act="gps">Descargar GPS</button>
           <button class="btn-secondary btn-small btn-danger-text" data-act="borrar">Borrar</button>
         </div>
+        <div class="route-send" id="route-send-${escapeHtml(r.id)}">${env ? escapeHtml(env) : ''}</div>
       </div>`;
     }).join('');
+    _renderPcLine();
+  }
+
+  /* ── Enviar al PC ── */
+  const _sending = {};   // id → texto de progreso
+
+  function _renderPcLine() {
+    const el = $('routes-pc');
+    if (!el) return;
+    const c = RouteSender.getConfig();
+    el.innerHTML = c ? `PC: <a href="${escapeHtml(c.url)}#t=${encodeURIComponent(c.token)}" target="_blank" rel="noopener">ver resultados</a> · <button class="link-btn" id="btn-routes-pc">cambiar</button>`
+                     : `<button class="link-btn" id="btn-routes-pc">Conectar con el PC</button>`;
+    $('btn-routes-pc')?.addEventListener('click', _askPc);
+  }
+
+  let _afterPc = null;
+  function _askPc(then) {
+    _afterPc = typeof then === 'function' ? then : null;
+    const c = RouteSender.getConfig();
+    $('route-pc-link').value = c ? `${c.url}#t=${c.token}` : '';
+    _setTxt('route-pc-msg', '');
+    _show('modal-route-pc');
+  }
+
+  async function _savePc() {
+    const cfg = RouteSender.parseLink($('route-pc-link').value);
+    if (!cfg) { _setTxt('route-pc-msg', 'Ese enlace no vale: pega el enlace completo del PC, el que acaba en #t=…'); return; }
+    _setTxt('route-pc-msg', 'Comprobando…');
+    try { await RouteSender.check(cfg); }
+    catch (e) { _setTxt('route-pc-msg', `No responde: ${e.message}`); return; }
+    RouteSender.setConfig(cfg);
+    _hide('modal-route-pc');
+    Toast.show('App conectada con el PC', 'success');
+    _renderPcLine();
+    const next = _afterPc; _afterPc = null;
+    if (next) next();
+  }
+
+  function _setSendTxt(id, txt) {
+    _sending[id] = txt;
+    const el = $('route-send-' + id);
+    if (el) el.textContent = txt;
+  }
+
+  async function _send(id) {
+    if (_sending[id]) return;
+    if (!RouteSender.getConfig()) { _askPc(() => _send(id)); return; }
+    _setSendTxt(id, 'Preparando…');
+    renderList();
+    const own = !App.recordActive;   // mantener la pantalla encendida mientras se envía
+    if (own) { App.recordActive = true; try { await _acquireWakeLock(); } catch {} }
+    const t0 = performance.now();
+    try {
+      const res = await RouteSender.send(id, {
+        onProgress: ({ enviados, total }) => {
+          const s = (performance.now() - t0) / 1000;
+          const vel = s > 2 ? enviados / s : 0;
+          const quedan = vel ? Math.ceil((total - enviados) / vel / 60) : null;
+          _setSendTxt(id, `Enviando ${RouteLog.formatBytes(enviados)} de ${RouteLog.formatBytes(total)} (${Math.floor(100 * enviados / total)} %)` +
+                          (quedan ? ` · quedan unos ${quedan} min` : '') + ' · no cierres la app');
+        },
+        ctl: { onRetry: n => _setSendTxt(id, `Sin conexión, reintentando (${n})…`) },
+      });
+      try { await RouteStore.updateMeta(id, { enviado: { fecha: new Date().toISOString(), pc: new URL(res.panel).host, bytes: res.total } }); } catch {}
+      delete _sending[id];
+      Toast.show(res.conGps ? 'Enviado. El PC lo procesa ahora: mira los resultados en su página' : 'Enviado sin GPS: las señales no tendrán posición', res.conGps ? 'success' : 'warning');
+    } catch (e) {
+      delete _sending[id];
+      Toast.show(`No se pudo enviar: ${e.message}. Vuelve a pulsar «Enviar al PC» para seguir donde se quedó`, 'error');
+    } finally {
+      if (own) { App.recordActive = false; if (!App.videoActive) _releaseWakeLock(); }
+      renderList();
+    }
   }
 
   function _download(blob, name) {
@@ -250,6 +326,9 @@ const RecordUI = (() => {
     try {
       if (btn.dataset.act === 'procesar') {
         processRoute(id);
+      } else if (btn.dataset.act === 'enviar') {
+        if (_meta && recording() && _meta.id === id) { Toast.show('Ese recorrido se está grabando', 'warning'); return; }
+        _send(id);
       } else if (btn.dataset.act === 'video') {
         const blob = await RouteStore.getVideo(id);
         if (!blob.size) { Toast.show('Este recorrido no tiene vídeo guardado', 'warning'); return; }
@@ -393,6 +472,10 @@ const RecordUI = (() => {
     $('btn-process-pause')?.addEventListener('click', _togglePause);
     $('btn-process-cancel')?.addEventListener('click', _cancel);
     $('btn-process-back')?.addEventListener('click', _cancel);
+    $('btn-route-pc-cancel')?.addEventListener('click', () => { _afterPc = null; _hide('modal-route-pc'); });
+    $('btn-route-pc-ok')?.addEventListener('click', _savePc);
+    // Enlace «Conectar la app» de la página del PC: …/#motor=<pc>&t=<clave>
+    try { if (RouteSender.importFromLocation()) setTimeout(() => Toast.show('App conectada con el PC', 'success'), 500); } catch {}
   }
 
   return { bind, open, openList, renderList, processRoute, isRecording: recording };

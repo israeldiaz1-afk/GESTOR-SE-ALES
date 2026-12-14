@@ -50,6 +50,7 @@
       </div>
       <div id="subidas"></div>
     </div>
+    <p class="dim">En el móvil: <a id="conectar" href="#">Conectar la app con este PC</a> (una vez; luego cada recorrido tiene el botón «Enviar al PC»).</p>
     <div id="lista"></div>
     <div id="detalle" hidden></div>
   </div>
@@ -175,6 +176,9 @@ async function ver(id) {
   $('volver').onclick = () => { d.hidden = true; $('lista').hidden = false; };
 }
 
+const APP_URL = 'https://fase-1.gestor-se-ales.pages.dev/';
+function enlaceApp() { return APP_URL + '#motor=' + encodeURIComponent(location.origin + location.pathname) + '&t=' + encodeURIComponent(token); }
+$('conectar').onclick = (ev) => { ev.preventDefault(); location.href = enlaceApp(); };
 function iniciar() { if (!token) return pedirToken(); refrescar(); }
 iniciar();
 setInterval(() => { if (token && $('detalle').hidden) refrescar(); }, 5000);

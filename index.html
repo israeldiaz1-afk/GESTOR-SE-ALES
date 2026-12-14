@@ -284,7 +284,20 @@
   </header>
   <div class="routes-body">
     <p class="routes-space" id="routes-space"></p>
+    <p class="routes-space" id="routes-pc"></p>
     <div class="routes-list" id="routes-list"><p class="empty-state">No hay recorridos grabados.</p></div>
+  </div>
+  <div id="modal-route-pc" class="modal-overlay" style="display:none">
+    <div class="modal">
+      <h3>Conectar con el PC</h3>
+      <p>Pega el enlace del PC (el que abres en el navegador para ver los resultados, acaba en #t=…). Solo hace falta una vez.</p>
+      <input type="url" id="route-pc-link" class="route-pc-input" autocomplete="off" placeholder="https://…/#t=…">
+      <p id="route-pc-msg" class="route-pc-msg"></p>
+      <div class="modal-actions">
+        <button class="btn-secondary" id="btn-route-pc-cancel">Cancelar</button>
+        <button class="btn-primary" id="btn-route-pc-ok">Guardar</button>
+      </div>
+    </div>
   </div>
   <div id="modal-route-delete" class="modal-overlay" style="display:none">
     <div class="modal">
@@ -566,6 +579,7 @@
 <script src="js/recording/routeLog.js"></script>
 <script src="js/recording/routeStore.js"></script>
 <script src="js/recording/routeProcessor.js"></script>
+<script src="js/recording/routeSender.js"></script>
 <script src="js/ui/screens.js"></script>
 <script src="js/ui/detection-ui.js"></script>
 <script src="js/ui/evaluation-ui.js"></script>
