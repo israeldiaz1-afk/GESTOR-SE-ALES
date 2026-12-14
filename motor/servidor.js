@@ -30,8 +30,6 @@ const DATOS = path.resolve(arg('datos', config.datos || path.join(__dirname, 'da
 const PUERTO = Number(arg('puerto', config.puerto || 8787));
 const REC = path.join(DATOS, 'recorridos');
 const RES = path.join(DATOS, 'resultados');
-fs.mkdirSync(REC, { recursive: true });
-fs.mkdirSync(RES, { recursive: true });
 
 const MAX_TROZO = 64 * 1024 * 1024;
 const okId = s => /^[A-Za-z0-9_-]{1,80}$/.test(s || '');
@@ -114,8 +112,6 @@ function siguiente() {
     siguiente();
   });
 }
-// Al arrancar: lo que se quedó a medias vuelve a la cola
-for (const r of listar()) if (r.estado === 'en cola' || r.estado === 'procesando') encolar(r.id);
 
 // ── HTTP ──
 const CORS = {
@@ -229,9 +225,28 @@ async function manejar(req, res) {
 
 function libre() { try { const s = fs.statfsSync(DATOS); return s.bavail * s.bsize; } catch { return null; } }
 
-http.createServer((req, res) => {
-  manejar(req, res).catch(e => { log('error', e.stack || e); try { enviar(res, 500, { error: e.message }); } catch {} });
-}).listen(PUERTO, () => {
-  log(`Motor RoadSign escuchando en el puerto ${PUERTO}. Datos en ${DATOS}`);
-  log(`Token: ${config.token}  (en config.json)`);
+// Al encender el PC el NAS puede tardar en estar disponible: se espera antes de abrir el puerto
+async function esperarDatos() {
+  for (let i = 0; ; i++) {
+    try {
+      fs.mkdirSync(REC, { recursive: true });
+      fs.mkdirSync(RES, { recursive: true });
+      fs.accessSync(REC, fs.constants.W_OK);
+      return;
+    } catch (e) {
+      if (i % 6 === 0) log(`Esperando a la carpeta de datos ${DATOS}: ${e.code || e.message}`);
+      await new Promise(r => setTimeout(r, 10000));
+    }
+  }
+}
+
+esperarDatos().then(() => {
+  // Lo que se quedó a medias vuelve a la cola
+  for (const r of listar()) if (r.estado === 'en cola' || r.estado === 'procesando') encolar(r.id);
+  http.createServer((req, res) => {
+    manejar(req, res).catch(e => { log('error', e.stack || e); try { enviar(res, 500, { error: e.message }); } catch {} });
+  }).on('error', e => { log('No se pudo abrir el puerto', PUERTO + ':', e.code || e.message); process.exit(e.code === 'EADDRINUSE' ? 0 : 1); })
+    .listen(PUERTO, () => {
+      log(`Motor RoadSign escuchando en el puerto ${PUERTO}. Datos en ${DATOS}`);
+    });
 });
