@@ -8,13 +8,16 @@
    Subida reanudable por trozos: si se corta la conexión, se sigue desde el último byte recibido.
 
    Datos:
-     <datos>/recorridos/<id>/   archivos subidos (recorrido_<id>.mp4, recorrido_<id>_gps.json…) y estado.json
+     <datos>/recorridos/<id>/   archivos subidos (recorrido_<id>.mp4, recorrido_<id>_gps.json…), estado.json
+                                y revision.json (revisión a mano de los resultados; las de procesos
+                                anteriores se guardan como revision-<fecha>.json)
      <datos>/resultados/<id>/   resultados.json y recortes/ */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const vm = require('vm');
 
 const argv = process.argv.slice(2);
 const arg = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
@@ -48,7 +51,7 @@ function guardarEstado(id, patch) {
 function archivos(id) {
   const dir = path.join(REC, id);
   try {
-    return fs.readdirSync(dir).filter(f => f !== 'estado.json').map(f => {
+    return fs.readdirSync(dir).filter(f => f !== 'estado.json' && !/^revision.*\.json$/.test(f)).map(f => {
       const parcial = f.endsWith('.part');
       return { nombre: parcial ? f.slice(0, -5) : f, bytes: fs.statSync(path.join(dir, f)).size, completo: !parcial };
     });
@@ -57,8 +60,55 @@ function archivos(id) {
 function listar() {
   let ids = [];
   try { ids = fs.readdirSync(REC).filter(okId); } catch {}
-  return ids.map(id => Object.assign({ id, estado: 'subiendo' }, leerEstado(id), { archivos: archivos(id) }))
+  return ids.map(id => Object.assign({ id, estado: 'subiendo' }, leerEstado(id), { archivos: archivos(id), revision: resumenRevision(id) }))
             .sort((a, b) => String(b.creado || '').localeCompare(String(a.creado || '')));
+}
+
+// ── Revisión a mano: qué señales son correctas, cuáles no, código corregido y las que faltan ──
+const revisionFile = id => path.join(REC, id, 'revision.json');
+function leerRevision(id) { try { return JSON.parse(fs.readFileSync(revisionFile(id), 'utf8')); } catch { return null; } }
+function resumenRevision(id) {
+  const r = leerRevision(id);
+  if (!r || !r.senales) return null;
+  return { procesado: r.procesado || null, revisadas: Object.keys(r.senales).length, faltan: (r.faltan || []).length };
+}
+const RESPUESTAS = ['ok', 'no', 'repe', 'codigo'];
+function limpiarRevision(b) {
+  if (!b || typeof b !== 'object' || typeof b.procesado !== 'string') throw new Error('falta procesado');
+  const txt = (v, n) => v == null ? undefined : String(v).slice(0, n);
+  const senales = {};
+  for (const [k, v] of Object.entries(b.senales || {})) {
+    if (!/^[A-Za-z0-9_.-]{1,60}$/.test(k) || !v || !RESPUESTAS.includes(v.r)) continue;
+    senales[k] = { r: v.r, t: Number(v.t) || 0, motor: txt(v.motor, 40), codigo: v.r === 'codigo' ? txt(v.codigo, 40) : undefined, nota: txt(v.nota, 200) };
+  }
+  const faltan = (Array.isArray(b.faltan) ? b.faltan : []).slice(0, 500)
+    .map(f => ({ t: Math.max(0, Number(f && f.t) || 0), codigo: txt(f && f.codigo, 40) || '', nota: txt(f && f.nota, 200) }));
+  return { version: 1, procesado: b.procesado.slice(0, 40), senales, faltan, actualizado: new Date().toISOString() };
+}
+function guardarRevision(id, b) {
+  const nueva = limpiarRevision(b);
+  const vieja = leerRevision(id);
+  if (vieja && vieja.procesado && vieja.procesado !== nueva.procesado) {
+    // revisión de un proceso anterior: se aparta para no perderla
+    fs.renameSync(revisionFile(id), path.join(REC, id, 'revision-' + vieja.procesado.replace(/[^0-9A-Za-z]/g, '') + '.json'));
+  }
+  fs.writeFileSync(revisionFile(id), JSON.stringify(nueva, null, 1));
+  return nueva;
+}
+// Códigos que conoce la app (catálogo de js/catalog.js) para sugerirlos al corregir
+let catalogo = null;
+function leerCatalogo() {
+  if (catalogo) return catalogo;
+  const ctx = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'js', 'catalog.js'), 'utf8') + '\n;this.Catalog = Catalog;', ctx);
+  const vistos = new Map();
+  for (const m of Object.values(ctx.Catalog.MODEL_LABEL_TO_SIGN)) {
+    if (!m.codigo) continue;
+    const codigo = m.codigo + (m.valor != null ? ' ' + m.valor : '');
+    if (!vistos.has(codigo)) vistos.set(codigo, { codigo, etiqueta: m.etiqueta, revisar: !!m.revisar });
+  }
+  catalogo = [...vistos.values()].sort((a, b) => a.codigo.localeCompare(b.codigo, 'es', { numeric: true }));
+  return catalogo;
 }
 
 // ── Cola de proceso (un recorrido cada vez, en un proceso aparte) ──
@@ -150,6 +200,10 @@ async function manejar(req, res) {
   if (p[1] === 'estado' && req.method === 'GET') {
     return enviar(res, 200, { ok: true, version: 1, procesando: actual, cola: cola.slice(), libreBytes: libre() });
   }
+  // GET /api/catalogo
+  if (p[1] === 'catalogo' && req.method === 'GET') {
+    try { return enviar(res, 200, leerCatalogo()); } catch (e) { return enviar(res, 500, { error: e.message }); }
+  }
   if (p[1] !== 'recorridos') return enviar(res, 404, { error: 'no existe' });
   // GET /api/recorridos
   if (p.length === 2 && req.method === 'GET') return enviar(res, 200, listar());
@@ -178,6 +232,22 @@ async function manejar(req, res) {
     if (a.some(f => !f.completo)) return enviar(res, 409, { error: 'hay archivos a medio subir' });
     encolar(id);
     return enviar(res, 200, leerEstado(id));
+  }
+  // GET / PUT /api/recorridos/:id/revision
+  if (p[3] === 'revision' && p.length === 4) {
+    if (!fs.existsSync(dir)) return enviar(res, 404, { error: 'no existe' });
+    if (req.method === 'GET') return enviar(res, 200, leerRevision(id) || {});
+    if (req.method === 'PUT') {
+      let cuerpo = '', grande = false;
+      req.setEncoding('utf8');
+      req.on('data', d => { cuerpo += d; if (cuerpo.length > 2e6) { grande = true; req.destroy(); } });
+      req.on('end', () => {
+        if (grande) return;
+        try { enviar(res, 200, guardarRevision(id, JSON.parse(cuerpo))); }
+        catch (e) { enviar(res, 400, { error: e.message }); }
+      });
+      return;
+    }
   }
   // Archivos: GET (cuánto hay), PUT ?offset=N (añadir trozo), POST …/fin?bytes=N (cerrar)
   if (p[3] === 'archivos' && okNombre(p[4])) {

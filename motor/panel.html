@@ -7,6 +7,7 @@
 <style>
   :root { --bg:#101418; --card:#1a2027; --line:#2a323c; --txt:#e8edf2; --dim:#93a0ad; --acc:#f5c518; --ok:#3ecf8e; --err:#ff6b6b; }
   * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
   body { margin:0; font:15px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--txt); }
   header { padding:14px 16px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; gap:8px; }
   header h1 { font-size:17px; margin:0; }
@@ -28,6 +29,23 @@
   .sig { background:#0c1014; border:1px solid var(--line); border-radius:8px; padding:6px; font-size:13px; }
   .sig img { width:100%; height:120px; object-fit:contain; background:#000; border-radius:4px; }
   .sig b { display:block; margin-top:4px; }
+  .sig.r-ok { border-color:var(--ok); }
+  .sig.r-no { border-color:var(--err); opacity:.6; }
+  .sig.r-repe { border-color:var(--dim); opacity:.6; }
+  .sig.r-codigo { border-color:var(--acc); }
+  .rev { display:grid; grid-template-columns:repeat(4, 1fr); gap:4px; margin-top:6px; }
+  .rev button { padding:7px 0; font-size:12px; background:transparent; color:var(--txt); border:1px solid var(--line); border-radius:6px; }
+  .rev button.on[data-r=ok] { background:var(--ok); color:#111; border-color:var(--ok); }
+  .rev button.on[data-r=no] { background:var(--err); color:#111; border-color:var(--err); }
+  .rev button.on[data-r=repe] { background:var(--dim); color:#111; border-color:var(--dim); }
+  .rev button.on[data-r=codigo] { background:var(--acc); color:#111; border-color:var(--acc); }
+  .corr { margin-top:4px; display:flex; gap:4px; }
+  .corr input { flex:1; min-width:0; padding:6px; border-radius:6px; border:1px solid var(--line); background:#000; color:var(--txt); font-size:13px; }
+  .corr-txt { color:var(--acc); font-weight:600; }
+  .filtros button { padding:6px 10px; font-size:13px; }
+  .filtros button.on { background:var(--acc); color:#111; border-color:var(--acc); }
+  .faltan input { padding:8px; border-radius:6px; border:1px solid var(--line); background:#0c1014; color:var(--txt); font-size:14px; }
+  .faltan li { margin:4px 0; }
   a { color:var(--acc); }
   #files { display:none; }
 </style>
@@ -144,11 +162,11 @@ async function refrescar() {
     const bytes = r.archivos.reduce((a, f) => a + f.bytes, 0);
     let extra = '';
     if (r.estado === 'procesando') extra = `<div class="bar"><i style="width:${(100 * (r.progreso || 0)).toFixed(1)}%"></i></div><div class="dim">${Math.round(100 * (r.progreso || 0))} % · ${r.posibles ?? 0} posibles señales${r.quedanS != null ? ' · quedan unos ' + fmtT(r.quedanS) : ''}</div>`;
-    if (r.estado === 'procesado' && r.resumen) extra = `<div class="dim">${r.resumen.senales} señales para revisar (${r.resumen.conCodigo} con código, ${r.resumen.luces} luces descartadas)</div>`;
+    if (r.estado === 'procesado' && r.resumen) extra = `<div class="dim">${r.resumen.senales} señales (${r.resumen.conCodigo} con código, ${r.resumen.luces} luces descartadas)${r.revision ? ` · revisadas ${r.revision.revisadas} de ${r.resumen.senales}${r.revision.faltan ? ', ' + r.revision.faltan + ' que faltan' : ''}` : ' · sin revisar'}</div>`;
     if (r.estado === 'error') extra = `<div class="dim" style="color:var(--err)">${esc(r.error)}</div>`;
     return `<div class="card"><div class="row"><div><b>${esc(r.id)}</b> <span class="st ${esc(r.estado.replace(' ', '-'))}">${esc(r.estado)}</span>
       <div class="dim">${v.length ? '' : 'sin vídeo · '}${fmtB(bytes)}${r.archivos.some(a => /json$/i.test(a.nombre)) ? ' · con GPS' : ' · sin GPS'}</div></div>
-      <div>${r.estado === 'procesado' ? `<button data-ver="${esc(r.id)}">Ver</button> ` : ''}${['subido', 'error', 'procesado'].includes(r.estado) ? `<button class="sec" data-proc="${esc(r.id)}">${r.estado === 'procesado' ? 'Volver a procesar' : 'Procesar'}</button> ` : ''}<button class="del" data-del="${esc(r.id)}">Borrar</button></div></div>${extra}</div>`;
+      <div>${r.estado === 'procesado' ? `<button data-ver="${esc(r.id)}">Ver y revisar</button> ` : ''}${['subido', 'error', 'procesado'].includes(r.estado) ? `<button class="sec" data-proc="${esc(r.id)}">${r.estado === 'procesado' ? 'Volver a procesar' : 'Procesar'}</button> ` : ''}<button class="del" data-del="${esc(r.id)}">Borrar</button></div></div>${extra}</div>`;
   }).join('') : '<p class="dim">Todavía no hay recorridos.</p>';
 }
 
@@ -162,19 +180,128 @@ $('lista').onclick = async (ev) => {
   refrescar();
 };
 
+// ── Resultados y revisión a mano ──
+let rev = null, revId = null, revRes = null, filtro = 'todas', guardarT = null, catalogoCodigos = null;
+const NOMBRE_R = { ok: 'Correcta', no: 'No es señal', repe: 'Repetida', codigo: 'Código' };
+const codigoMotor = s => s.codigo ? s.codigo + (s.valor != null ? ' ' + s.valor : '') : '';
+function leerT(txt) {   // «1:30», «90» o «1.30» → segundos
+  const m = String(txt).trim().match(/^(\d+)(?:[:.,'](\d{1,2}))?$/);
+  if (!m) return null;
+  return m[2] != null ? Number(m[1]) * 60 + Number(m[2]) : Number(m[1]);
+}
+
 async function ver(id) {
-  const r = await api(`recorridos/${encodeURIComponent(id)}/resultado/resultados.json`);
+  const [r, prev] = await Promise.all([
+    api(`recorridos/${encodeURIComponent(id)}/resultado/resultados.json`),
+    api(`recorridos/${encodeURIComponent(id)}/revision`).catch(() => ({})),
+  ]);
+  if (!catalogoCodigos) catalogoCodigos = await api('catalogo').catch(() => []);
+  revId = id; revRes = r;
+  rev = { procesado: r.procesado || 'sin-fecha', senales: {}, faltan: [] };
+  let aviso = '';
+  if (prev && prev.procesado === r.procesado) Object.assign(rev, { senales: prev.senales || {}, faltan: prev.faltan || [] });
+  else if (prev && prev.procesado) {
+    aviso = `<p class="dim" style="color:var(--acc)">Este recorrido se volvió a procesar después de tu última revisión. La revisión anterior queda guardada aparte; aquí empiezas de cero. Las señales que faltan sí se conservan.</p>`;
+    rev.faltan = prev.faltan || [];
+  }
   const img = s => `api/recorridos/${encodeURIComponent(id)}/resultado/${s.recorte}?t=${encodeURIComponent(token)}`;
   const d = $('detalle');
   d.hidden = false; $('lista').hidden = true;
   d.innerHTML = `<div class="row"><button class="sec" id="volver">← Volver</button><span class="dim">${esc(r.recorrido)} · ${r.senales.length} señales · ${fmtT(r.video.duracion)} de vídeo · procesado en ${fmtT(r.stats.analisisS + r.stats.identificacionS)}</span></div>
-    <p class="dim">${esc(r.nota)}. Las que no tienen código hay que revisarlas.</p>
-    <div class="grid">${r.senales.map(s => `<div class="sig"><img loading="lazy" src="${img(s)}" alt="">
-      <b>${s.codigo ? esc(s.codigo) + (s.valor != null ? ' ' + esc(s.valor) : '') : 'Sin código'}</b>
+    ${aviso}
+    <div class="card"><b>Revisión</b> <span class="dim" id="guardado"></span>
+      <div class="dim" id="resumenRev"></div>
+      <div class="dim" style="margin-top:6px">En cada recorte marca <b>Correcta</b> (es una señal y el código está bien, o no tiene código pero es una señal), <b>No es señal</b> (farola, matrícula, reflejo…), <b>Repetida</b> (ya sale en otro recorte) o <b>Código</b> para escribir el código correcto del catálogo oficial. Si no sabes el código, pon «?». Se guarda solo.</div>
+      <div class="row filtros" style="margin-top:8px"><div><button class="sec" data-f="todas">Todas</button> <button class="sec" data-f="pendientes">Sin revisar</button></div></div>
+    </div>
+    <datalist id="codigos">${catalogoCodigos.map(c => `<option value="${esc(c.codigo)}">${esc(c.etiqueta)}</option>`).join('')}</datalist>
+    <div class="grid" id="sigs">${r.senales.map(s => `<div class="sig" data-id="${esc(s.id)}"><img loading="lazy" src="${img(s)}" alt="">
+      <b>${s.codigo ? esc(codigoMotor(s)) : 'Sin código'}</b>
       <div class="dim">${esc(s.etiqueta || (s.etiquetaModelo ? '¿' + s.etiquetaModelo + '?' : ''))}${s.confianzaId != null ? ' · ' + Math.round(s.confianzaId * 100) + ' %' : ''}</div>
-      <div class="dim">${fmtT(s.tVideo)}${s.gps ? ` · <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${s.gps.lat}&mlon=${s.gps.lng}#map=19/${s.gps.lat}/${s.gps.lng}">mapa</a>` : ''}</div></div>`).join('')}</div>`;
-  $('volver').onclick = () => { d.hidden = true; $('lista').hidden = false; };
+      <div class="dim">${fmtT(s.tVideo)}${s.gps ? ` · <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${s.gps.lat}&mlon=${s.gps.lng}#map=19/${s.gps.lat}/${s.gps.lng}">mapa</a>` : ''}</div>
+      <div class="rev">${Object.keys(NOMBRE_R).map(k => `<button data-r="${k}" title="${NOMBRE_R[k]}">${{ ok: '✓', no: '✗', repe: 'Repe', codigo: 'Código' }[k]}</button>`).join('')}</div>
+      <div class="corr" hidden><input list="codigos" placeholder="R-101, P-15a… o ?" autocomplete="off"></div>
+      <div class="corr-txt"></div></div>`).join('')}</div>
+    <div class="card faltan"><b>Señales que faltan</b>
+      <div class="dim">Señales que ves en el vídeo y no salen arriba. Pon el minuto y segundo en que aparecen y su código (o «?»).</div>
+      <div class="row" style="margin-top:8px; justify-content:flex-start">
+        <input id="fT" placeholder="1:30" size="5"> <input id="fC" list="codigos" placeholder="código" size="10"> <input id="fN" placeholder="nota (opcional)" style="flex:1; min-width:120px"> <button id="fAdd">Añadir</button>
+      </div>
+      <ul id="fLista"></ul>
+    </div>`;
+  $('volver').onclick = () => { guardarYa(); d.hidden = true; $('lista').hidden = false; refrescar(); };
+  for (const el of d.querySelectorAll('.sig')) pintarSig(el);
+  pintarFiltro(); pintarFaltan(); pintarResumen();
+
+  $('sigs').onclick = (ev) => {
+    const b = ev.target.closest('.rev button'); if (!b) return;
+    const el = b.closest('.sig'), sid = el.dataset.id, s = revRes.senales.find(x => String(x.id) === sid);
+    const actual = rev.senales[sid];
+    if (actual && actual.r === b.dataset.r) delete rev.senales[sid];   // pulsar otra vez = deshacer
+    else rev.senales[sid] = { r: b.dataset.r, t: s.tVideo, motor: codigoMotor(s), codigo: b.dataset.r === 'codigo' ? (actual && actual.codigo) || '' : undefined };
+    pintarSig(el);
+    if (rev.senales[sid] && rev.senales[sid].r === 'codigo') el.querySelector('.corr input').focus();
+    cambiado();
+  };
+  $('sigs').oninput = (ev) => {
+    const inp = ev.target.closest('.corr input'); if (!inp) return;
+    const el = inp.closest('.sig'), v = rev.senales[el.dataset.id];
+    if (v) { v.codigo = inp.value.trim(); el.querySelector('.corr-txt').textContent = v.codigo ? '→ ' + v.codigo : ''; cambiado(); }
+  };
+  d.querySelector('.filtros').onclick = (ev) => { const b = ev.target.closest('button'); if (b) { filtro = b.dataset.f; pintarFiltro(); } };
+  $('fAdd').onclick = () => {
+    const t = leerT($('fT').value);
+    if (t == null) { $('fT').focus(); return; }
+    rev.faltan.push({ t, codigo: $('fC').value.trim() || '?', nota: $('fN').value.trim() || undefined });
+    rev.faltan.sort((a, b) => a.t - b.t);
+    $('fT').value = $('fC').value = $('fN').value = '';
+    pintarFaltan(); cambiado(); $('fT').focus();
+  };
+  $('fLista').onclick = (ev) => {
+    const b = ev.target.closest('button[data-i]'); if (!b) return;
+    rev.faltan.splice(Number(b.dataset.i), 1); pintarFaltan(); cambiado();
+  };
 }
+function pintarSig(el) {
+  const v = rev.senales[el.dataset.id];
+  el.className = 'sig' + (v ? ' r-' + v.r : '');
+  for (const b of el.querySelectorAll('.rev button')) b.classList.toggle('on', !!v && v.r === b.dataset.r);
+  const corr = el.querySelector('.corr');
+  corr.hidden = !(v && v.r === 'codigo');
+  if (v && v.r === 'codigo') corr.querySelector('input').value = v.codigo || '';
+  el.querySelector('.corr-txt').textContent = v && v.r === 'codigo' && v.codigo ? '→ ' + v.codigo : '';
+  el.hidden = filtro === 'pendientes' && !!v;
+}
+function pintarFiltro() {
+  for (const b of document.querySelectorAll('.filtros button')) b.classList.toggle('on', b.dataset.f === filtro);
+  for (const el of document.querySelectorAll('#sigs .sig')) el.hidden = filtro === 'pendientes' && !!rev.senales[el.dataset.id];
+}
+function pintarFaltan() {
+  $('fLista').innerHTML = rev.faltan.map((f, i) => `<li>${fmtT(f.t)} · <b>${esc(f.codigo)}</b>${f.nota ? ' · ' + esc(f.nota) : ''} <button class="del" data-i="${i}" style="padding:2px 8px">quitar</button></li>`).join('') || '<li class="dim">Ninguna anotada.</li>';
+}
+function pintarResumen() {
+  const n = revRes.senales.length, vals = Object.values(rev.senales);
+  const c = k => vals.filter(v => v.r === k).length;
+  $('resumenRev').textContent = `Revisadas ${vals.length} de ${n} · ${c('ok')} correctas · ${c('no')} no son señal · ${c('repe')} repetidas · ${c('codigo')} con código corregido · ${rev.faltan.length} que faltan`;
+}
+function cambiado() {
+  pintarResumen();
+  $('guardado').textContent = '· guardando…';
+  clearTimeout(guardarT);
+  guardarT = setTimeout(guardarYa, 700);
+}
+async function guardarYa() {
+  if (!guardarT) return;
+  clearTimeout(guardarT); guardarT = null;
+  try {
+    await api(`recorridos/${encodeURIComponent(revId)}/revision`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rev) });
+    if ($('guardado')) $('guardado').textContent = '· guardado';
+  } catch (e) {
+    if ($('guardado')) $('guardado').textContent = '· no se ha podido guardar (' + e.message + '), lo reintento';
+    guardarT = setTimeout(guardarYa, 5000);
+  }
+}
+window.addEventListener('pagehide', guardarYa);
 
 const APP_URL = 'https://fase-1.gestor-se-ales.pages.dev/';
 function enlaceApp() { return APP_URL + '#motor=' + encodeURIComponent(location.origin + location.pathname) + '&t=' + encodeURIComponent(token); }
