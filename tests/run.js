@@ -497,6 +497,13 @@ test('fixedInImage: la caja del capó repetida todo el recorrido se descarta; se
   ];
   assert.strictEqual(JSON.stringify(RouteLog.fixedInImage(items).sort()), '["a","b","c","d"]');
 });
+test('tooWide e isDoubtful: salpicadero fuera; vista 3 veces sin etiqueta = dudosa', () => {
+  assert.ok(RouteLog.tooWide([-1, 1439, 963, 481], 1080));
+  assert.ok(!RouteLog.tooWide([0, 564, 128, 166], 1080));
+  assert.ok(RouteLog.isDoubtful(3, null));
+  assert.ok(!RouteLog.isDoubtful(3, 'prio_stop'));
+  assert.ok(!RouteLog.isDoubtful(4, null));
+});
 test('SignTracker con 3 votos: guarda ventanas de fotogramas separados para votar', () => {
   SignTracker.reset(); SignTracker.setMinSize(0.012); SignTracker.setIdVotes(3);
   let t = 1000;

@@ -157,23 +157,28 @@ async function procesar(entrada, opts = {}) {
   await closer.closeTracks(Infinity);
   const fin = { stats: { lights: closer.stats.lights, idS: closer.stats.idMs / 1000 } };
   senales.sort((a, b) => a.tVideo - b.tVideo);
-  // Fuera lo que está fijo en la imagen (capó, salpicadero, reflejos): se repite en el mismo sitio todo el recorrido
+  // Fuera lo que está fijo en la imagen (capó, salpicadero, reflejos): se repite en el mismo sitio todo el
+  // recorrido, o es una caja de más de media imagen de ancho
   const fijas = new Set(RouteLog.fixedInImage(senales.map(s => ({ id: s.id, bbox: s.bbox, t: s.tVideo, conCodigo: !!s.codigo }))));
+  for (const s of senales) if (!s.codigo && RouteLog.tooWide(s.bbox, W)) fijas.add(s.id);
   const descartadasFijas = senales.filter(s => fijas.has(s.id)).map(s => ({ id: s.id, tVideo: s.tVideo, bbox: s.bbox, recorte: s.recorte }));
   if (fijas.size) { for (let i = senales.length - 1; i >= 0; i--) if (fijas.has(senales[i].id)) senales.splice(i, 1); log('info', `${fijas.size} cajas fijas en la imagen descartadas`); }
+  // Dudosas: vistas muy pocas veces y sin etiqueta del modelo. Se quedan, marcadas para revisarlas primero
+  for (const s of senales) s.dudosa = RouteLog.isDoubtful(s.vecesVista, s.etiquetaModelo);
+  const dudosas = senales.filter(s => s.dudosa).length;
   const resultado = {
     version: 1, motor: 'pc', appVersion: APP_CONFIG && APP_CONFIG.version, recorrido: rec.id,
     procesado: new Date().toISOString(),
     nota: 'gps = posición aproximada del vehículo en el mejor fotograma, no de la señal',
     video: { archivos: rec.videos.map(v => path.basename(v)), ancho: W, alto: H, duracion: dur },
     stats: { analisis: an.samples, pasoS: paso, msPorAnalisis: Math.round(an.msPerSample()), analisisS: Math.round(analisisS),
-             identificacionS: Math.round(fin.stats.idS), lucesDescartadas: fin.stats.lights, fijasDescartadas: descartadasFijas.length, senales: senales.length,
+             identificacionS: Math.round(fin.stats.idS), lucesDescartadas: fin.stats.lights, fijasDescartadas: descartadasFijas.length, dudosas, senales: senales.length,
              hilos: env.threads, teselas: an.tiles.length, teselaFina: fina || null, votos },
     senales,
     descartadasFijas,
   };
   fs.writeFileSync(path.join(salida, 'resultados.json'), JSON.stringify(resultado, null, 1));
-  if (opts.json) console.log(JSON.stringify({ fin: true, senales: senales.length, conCodigo: senales.filter(s => s.identificada).length, luces: fin.stats.lights, fijas: descartadasFijas.length }));
+  if (opts.json) console.log(JSON.stringify({ fin: true, senales: senales.length, conCodigo: senales.filter(s => s.identificada).length, luces: fin.stats.lights, fijas: descartadasFijas.length, dudosas }));
   console.log(`Hecho en ${fmt((Date.now() - t0) / 1000)}: ${senales.length} señales (${fin.stats.lights} luces descartadas), ${senales.filter(s => s.identificada).length} con código. Resultado en ${salida}`);
   return resultado;
 }

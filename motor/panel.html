@@ -42,6 +42,7 @@
   .corr { margin-top:4px; display:flex; gap:4px; }
   .corr input { flex:1; min-width:0; padding:6px; border-radius:6px; border:1px solid var(--line); background:#000; color:var(--txt); font-size:13px; }
   .corr-txt { color:var(--acc); font-weight:600; }
+  .dudosa { display:inline-block; font-size:11px; padding:1px 6px; border-radius:8px; border:1px solid var(--acc); color:var(--acc); margin-left:4px; font-weight:400; }
   .filtros button { padding:6px 10px; font-size:13px; }
   .filtros button.on { background:var(--acc); color:#111; border-color:var(--acc); }
   .faltan input { padding:8px; border-radius:6px; border:1px solid var(--line); background:#0c1014; color:var(--txt); font-size:14px; }
@@ -162,7 +163,7 @@ async function refrescar() {
     const bytes = r.archivos.reduce((a, f) => a + f.bytes, 0);
     let extra = '';
     if (r.estado === 'procesando') extra = `<div class="bar"><i style="width:${(100 * (r.progreso || 0)).toFixed(1)}%"></i></div><div class="dim">${Math.round(100 * (r.progreso || 0))} % · ${r.posibles ?? 0} posibles señales${r.quedanS != null ? ' · quedan unos ' + fmtT(r.quedanS) : ''}</div>`;
-    if (r.estado === 'procesado' && r.resumen) extra = `<div class="dim">${r.resumen.senales} señales (${r.resumen.conCodigo} con código, ${r.resumen.luces} luces${r.resumen.fijas ? ' y ' + r.resumen.fijas + ' cajas fijas' : ''} descartadas)${r.revision ? ` · revisadas ${r.revision.revisadas} de ${r.resumen.senales}${r.revision.faltan ? ', ' + r.revision.faltan + ' que faltan' : ''}` : ' · sin revisar'}</div>`;
+    if (r.estado === 'procesado' && r.resumen) extra = `<div class="dim">${r.resumen.senales} señales (${r.resumen.conCodigo} con código${r.resumen.dudosas ? ', ' + r.resumen.dudosas + ' dudosas' : ''}, ${r.resumen.luces} luces${r.resumen.fijas ? ' y ' + r.resumen.fijas + ' cajas fijas' : ''} descartadas)${r.revision ? ` · revisadas ${r.revision.revisadas} de ${r.resumen.senales}${r.revision.faltan ? ', ' + r.revision.faltan + ' que faltan' : ''}` : ' · sin revisar'}</div>`;
     if (r.estado === 'error') extra = `<div class="dim" style="color:var(--err)">${esc(r.error)}</div>`;
     return `<div class="card"><div class="row"><div><b>${esc(r.id)}</b> <span class="st ${esc(r.estado.replace(' ', '-'))}">${esc(r.estado)}</span>
       <div class="dim">${v.length ? '' : 'sin vídeo · '}${fmtB(bytes)}${r.archivos.some(a => /json$/i.test(a.nombre)) ? ' · con GPS' : ' · sin GPS'}</div></div>
@@ -183,6 +184,8 @@ $('lista').onclick = async (ev) => {
 // ── Resultados y revisión a mano ──
 let rev = null, revId = null, revRes = null, filtro = 'todas', guardarT = null, catalogoCodigos = null;
 const NOMBRE_R = { ok: 'Correcta', no: 'No es señal', repe: 'Repetida', codigo: 'Código' };
+// Vista muy pocas veces y sin etiqueta del modelo (resultados antiguos no traen el campo: misma regla que RouteLog.isDoubtful)
+const esDudosa = s => s.dudosa != null ? s.dudosa : (!s.etiquetaModelo && (s.vecesVista || 0) <= 3);
 const codigoMotor = s => s.codigo ? s.codigo + (s.valor != null ? ' ' + s.valor : '') : '';
 function leerT(txt) {   // «1:30», «90» o «1.30» → segundos
   const m = String(txt).trim().match(/^(\d+)(?:[:.,'](\d{1,2}))?$/);
@@ -217,12 +220,12 @@ async function ver(id) {
     ${aviso}
     <div class="card"><b>Revisión</b> <span class="dim" id="guardado"></span>
       <div class="dim" id="resumenRev"></div>
-      <div class="dim" style="margin-top:6px">En cada recorte marca <b>Correcta</b> (es una señal y el código está bien, o no tiene código pero es una señal), <b>No es señal</b> (farola, matrícula, reflejo…), <b>Repetida</b> (ya sale en otro recorte) o <b>Código</b> para escribir el código correcto del catálogo oficial. Si no sabes el código, pon «?». Se guarda solo.</div>
-      <div class="row filtros" style="margin-top:8px"><div><button class="sec" data-f="todas">Todas</button> <button class="sec" data-f="pendientes">Sin revisar</button></div></div>
+      <div class="dim" style="margin-top:6px">Las marcadas «dudosa» se vieron muy pocas veces y el modelo no sabe qué son: suelen ser falsas, pero no siempre. En cada recorte marca <b>Correcta</b> (es una señal y el código está bien, o no tiene código pero es una señal), <b>No es señal</b> (farola, matrícula, reflejo…), <b>Repetida</b> (ya sale en otro recorte) o <b>Código</b> para escribir el código correcto del catálogo oficial. Si no sabes el código, pon «?». Se guarda solo.</div>
+      <div class="row filtros" style="margin-top:8px"><div><button class="sec" data-f="todas">Todas</button> <button class="sec" data-f="pendientes">Sin revisar</button> <button class="sec" data-f="dudosas">Dudosas (${r.senales.filter(esDudosa).length})</button></div></div>
     </div>
     <datalist id="codigos">${catalogoCodigos.map(c => `<option value="${esc(c.codigo)}">${esc(c.etiqueta)}</option>`).join('')}</datalist>
     <div class="grid" id="sigs">${r.senales.map(s => `<div class="sig" data-id="${esc(s.id)}"><img loading="lazy" src="${img(s)}" alt="">
-      <b>${s.codigo ? esc(codigoMotor(s)) : 'Sin código'}</b>
+      <b>${s.codigo ? esc(codigoMotor(s)) : 'Sin código'}${esDudosa(s) ? '<span class="dudosa" title="Vista muy pocas veces y sin etiqueta del modelo: revísala primero">dudosa</span>' : ''}</b>
       <div class="dim">${esc(s.etiqueta || (s.etiquetaModelo ? '¿' + s.etiquetaModelo + '?' : ''))}${s.confianzaId != null ? ' · ' + Math.round(s.confianzaId * 100) + ' %' : ''}</div>
       <div class="dim">${fmtT(s.tVideo)}${s.gps ? ` · <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${s.gps.lat}&mlon=${s.gps.lng}#map=19/${s.gps.lat}/${s.gps.lng}">mapa</a>` : ''}</div>
       <div class="rev">${Object.keys(NOMBRE_R).map(k => `<button data-r="${k}" title="${NOMBRE_R[k]}">${{ ok: '✓', no: '✗', repe: 'Repe', codigo: 'Código' }[k]}</button>`).join('')}</div>
@@ -276,11 +279,16 @@ function pintarSig(el) {
   corr.hidden = !(v && v.r === 'codigo');
   if (v && v.r === 'codigo') corr.querySelector('input').value = v.codigo || '';
   el.querySelector('.corr-txt').textContent = v && v.r === 'codigo' && v.codigo ? '→ ' + v.codigo : '';
-  el.hidden = filtro === 'pendientes' && !!v;
+  el.hidden = oculta(el);
+}
+function oculta(el) {
+  if (filtro === 'pendientes') return !!rev.senales[el.dataset.id];
+  if (filtro === 'dudosas') { const s = revRes.senales.find(x => String(x.id) === el.dataset.id); return !(s && esDudosa(s)); }
+  return false;
 }
 function pintarFiltro() {
   for (const b of document.querySelectorAll('.filtros button')) b.classList.toggle('on', b.dataset.f === filtro);
-  for (const el of document.querySelectorAll('#sigs .sig')) el.hidden = filtro === 'pendientes' && !!rev.senales[el.dataset.id];
+  for (const el of document.querySelectorAll('#sigs .sig')) el.hidden = oculta(el);
 }
 function pintarFaltan() {
   $('fLista').innerHTML = rev.faltan.map((f, i) => `<li>${fmtT(f.t)} · <b>${esc(f.codigo)}</b>${f.nota ? ' · ' + esc(f.nota) : ''} <button class="del" data-i="${i}" style="padding:2px 8px">quitar</button></li>`).join('') || '<li class="dim">Ninguna anotada.</li>';

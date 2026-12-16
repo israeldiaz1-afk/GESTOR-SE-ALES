@@ -229,7 +229,15 @@ const RouteLog = (() => {
     return fuera;
   }
 
-  return { lightFeatures, isLight, fixedInImage, GPS_OFFSET_S, tileLayout, tileGrid, mergeDetections, positionAt,
+  // Caja de más de media imagen de ancho: es el salpicadero o el capó, no una señal
+  function tooWide(bbox, W, frac = 0.5) { return !!bbox && bbox[2] > frac * W; }
+
+  /* Detección dudosa: vista muy pocas veces y sin etiqueta del modelo. No se descarta (puede ser
+     una señal real vista de pasada, como una TB-3); se marca para revisarla primero. */
+  const DUDOSA_MAX_VISTAS = 3;
+  function isDoubtful(vecesVista, etiquetaModelo) { return !etiquetaModelo && (vecesVista || 0) <= DUDOSA_MAX_VISTAS; }
+
+  return { lightFeatures, isLight, fixedInImage, tooWide, isDoubtful, GPS_OFFSET_S, tileLayout, tileGrid, mergeDetections, positionAt,
            MIMES, BITRATE, KEYFRAME_MS, SEGMENT_S, MIN_FREE, pickMime, extFor, routeId, gpsSample, summarize,
            formatDuration, formatBytes, minutesLeft, segmentName, isSegment };
 })();
