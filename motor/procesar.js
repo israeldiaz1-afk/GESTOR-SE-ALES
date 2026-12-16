@@ -245,6 +245,16 @@ async function procesar(entrada, opts = {}) {
   await closer.closeTracks(Infinity);
   const fin = { stats: { lights: closer.stats.lights, idS: closer.stats.idMs / 1000 } };
   senales.sort((a, b) => a.tVideo - b.tVideo);
+  // Fuera lo que está fijo en la imagen (capó, salpicadero, reflejos): se repite en el mismo sitio todo el
+  // recorrido, o es una caja de más de media imagen de ancho
+  const fijas = new Set(RouteLog.fixedInImage(senales.map(s => ({ id: s.id, bbox: s.bbox, t: s.tVideo, conCodigo: !!s.codigo || !!s.etiquetaModelo }))));
+  for (const s of senales) if (!s.codigo && RouteLog.tooWide(s.bbox, W)) fijas.add(s.id);
+  const descartadasFijas = senales.filter(s => fijas.has(s.id)).map(s => ({ id: s.id, tVideo: s.tVideo, bbox: s.bbox, recorte: s.recorte }));
+  if (fijas.size) { for (let i = senales.length - 1; i >= 0; i--) if (fijas.has(senales[i].id)) senales.splice(i, 1); log('info', `${fijas.size} cajas fijas en la imagen descartadas`); }
+  // Dudosas: vistas muy pocas veces y sin etiqueta del modelo. Se quedan, marcadas para revisarlas primero
+  for (const s of senales) s.dudosa = !s.posibleLuz && RouteLog.isDoubtful(s.vecesVista, s.etiquetaModelo);
+  const dudosas = senales.filter(s => s.dudosa).length;
+  // (después de quitar las fijas, que se buscan con la caja del seguimiento, sin repasar)
   // Mejor fotograma: se repasan TODOS los fotogramas del vídeo en el último tramo de cada señal
   // (cuando está más cerca), no solo los analizados, y se cambia el recorte si sale uno mejor
   let refinadas = 0, refinarS = 0;
@@ -257,15 +267,6 @@ async function procesar(entrada, opts = {}) {
     } else log('info', 'recorrido en varios archivos: sin repaso de fotogramas');
   }
   for (const s of senales) delete s._ref;
-  // Fuera lo que está fijo en la imagen (capó, salpicadero, reflejos): se repite en el mismo sitio todo el
-  // recorrido, o es una caja de más de media imagen de ancho
-  const fijas = new Set(RouteLog.fixedInImage(senales.map(s => ({ id: s.id, bbox: s.bbox, t: s.tVideo, conCodigo: !!s.codigo }))));
-  for (const s of senales) if (!s.codigo && RouteLog.tooWide(s.bbox, W)) fijas.add(s.id);
-  const descartadasFijas = senales.filter(s => fijas.has(s.id)).map(s => ({ id: s.id, tVideo: s.tVideo, bbox: s.bbox, recorte: s.recorte }));
-  if (fijas.size) { for (let i = senales.length - 1; i >= 0; i--) if (fijas.has(senales[i].id)) senales.splice(i, 1); log('info', `${fijas.size} cajas fijas en la imagen descartadas`); }
-  // Dudosas: vistas muy pocas veces y sin etiqueta del modelo. Se quedan, marcadas para revisarlas primero
-  for (const s of senales) s.dudosa = !s.posibleLuz && RouteLog.isDoubtful(s.vecesVista, s.etiquetaModelo);
-  const dudosas = senales.filter(s => s.dudosa).length;
   const resultado = {
     version: 1, motor: 'pc', appVersion: APP_CONFIG && APP_CONFIG.version, recorrido: rec.id,
     procesado: new Date().toISOString(),
