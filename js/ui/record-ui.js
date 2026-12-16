@@ -52,9 +52,18 @@ const RecordUI = (() => {
     if (standalone || document.fullscreenElement || !document.documentElement.requestFullscreen) return Promise.resolve();
     try { return document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch { return Promise.resolve(); }
   }
+  // Algunos Chrome rechazan el bloqueo si llega justo al entrar en pantalla completa: se reintenta
   async function _lockLandscape(fs) {
-    try { await fs; await screen.orientation.lock('landscape'); }
-    catch { Toast.show('Pon el móvil en horizontal para grabar', 'info', 3500); }
+    try { await fs; } catch {}
+    let err = null;
+    for (const espera of [0, 300, 1000]) {
+      if (espera) await new Promise(r => setTimeout(r, espera));
+      try { await screen.orientation.lock('landscape'); return true; }
+      catch (e) { err = e; }
+    }
+    Logger.warn('No se pudo girar la pantalla:', err && (err.name + ' ' + err.message));
+    Toast.show(`No se pudo girar la pantalla (${err ? err.name : 'sin soporte'}). Activa el giro automático del móvil y ponlo en horizontal.`, 'warning', 6000);
+    return false;
   }
   function _unlockOrientation() {
     try { screen.orientation.lock('portrait-primary').catch(() => {}); } catch {}
