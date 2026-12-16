@@ -204,14 +204,14 @@ async function ver(id) {
   let aviso = '';
   if (prev && prev.procesado === r.procesado) Object.assign(rev, { senales: prev.senales || {}, faltan: prev.faltan || [] });
   else if (prev && prev.procesado) {
-    // Recorrido procesado de nuevo: se conservan las marcas de las señales que siguen igual (mismo id y momento)
+    // Recorrido procesado de nuevo: se conservan las marcas de las señales que siguen igual (mismo id; el mejor fotograma puede moverse unos segundos)
     let n = 0;
     for (const [k, v] of Object.entries(prev.senales || {})) {
       const s = r.senales.find(x => String(x.id) === k);
-      if (s && Math.abs(s.tVideo - v.t) < 0.05) { rev.senales[k] = v; n++; }
+      if (s && Math.abs(s.tVideo - v.t) < 5) { rev.senales[k] = Object.assign({}, v, { t: s.tVideo }); n++; }
     }
     rev.faltan = prev.faltan || [];
-    aviso = `<p class="dim" style="color:var(--acc)">Este recorrido se volvió a procesar después de tu última revisión. Se mantienen ${n} marcas de señales que siguen igual; las nuevas o cambiadas están sin revisar. La revisión anterior queda guardada aparte.</p>`;
+    aviso = `<p class="dim" style="color:var(--acc)">Este recorrido se volvió a procesar después de tu última revisión. Se mantienen ${n} marcas de las señales que siguen (el recorte puede haber cambiado de fotograma); las nuevas o cambiadas están sin revisar. La revisión anterior queda guardada aparte.</p>`;
   }
   const img = s => `api/recorridos/${encodeURIComponent(id)}/resultado/${s.recorte}?t=${encodeURIComponent(token)}`;
   const d = $('detalle');

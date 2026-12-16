@@ -56,6 +56,7 @@ const SignTracker = (() => {
   }
 
   // OPTIMIZACIÓN: canvas de nitidez reutilizable (singleton, se usa y descarta)
+  const SIZE_JUMP = 1.6;   // cambio de lado entre dos detecciones seguidas que se considera salto
   let _sharpCanvas = null;
   let _sharpCtx = null;
 
@@ -186,8 +187,11 @@ const SignTracker = (() => {
         if (t.hist.length > HIST_N) t.hist.shift();
         t.lastSeen = now;
         t.count++;
-        // ¿Es mejor fotograma que el guardado?
-        if (quality > t.bestScore) _setBest(t, det, quality, bboxFull, full, fullW, fullH, now);
+        // ¿Es mejor fotograma que el guardado? Si la caja cambia de tamaño de golpe respecto a la
+        // anterior, probablemente el seguimiento ha saltado a otro objeto: no vale como mejor.
+        const prev = t.hist.length > 1 ? t.hist[t.hist.length - 2] : null;
+        const salto = prev && prev.w * prev.h > 0 ? Math.sqrt((norm[2] * norm[3]) / (prev.w * prev.h)) : 1;
+        if (quality > t.bestScore && salto < SIZE_JUMP && salto > 1 / SIZE_JUMP) _setBest(t, det, quality, bboxFull, full, fullW, fullH, now);
         else if (_idVotes > 1) _addExtra(t, quality, now, () => _extractWindow(full, bboxFull, fullW, fullH));
       } else {
         t = {
@@ -312,15 +316,16 @@ const SignTracker = (() => {
   function _computeQuality(det, frameCanvas, frameW, frameH) {
     const [x, y, w, h] = det.bbox;
 
-    // 1. Tamaño relativo (señal más grande = más cerca = mejor)
-    const areaRatio = (w * h) / (frameW * frameH);
-    const sizeScore = Math.min(areaRatio * 8, 1.0); // saturar
+    // 1. Tamaño en píxeles reales (más grande = más cerca = más detalle). Antes se medía como
+    //    fracción del fotograma y en 1080×1920 una señal no pasaba de 0,03: el tamaño no contaba
+    //    y ganaban los fotogramas lejanos.
+    const side = Math.sqrt(Math.max(0, w * h));
+    const sizeScore = Math.min(side / 160, 1.0);
 
-    // 2. Centrado (penalizar señales en los bordes)
-    const cx = (x + w/2) / frameW;
-    const cy = (y + h/2) / frameH;
-    const distCenter = Math.hypot(cx - 0.5, cy - 0.5) / 0.707; // 0=centro, 1=esquina
-    const centerScore = 1 - distCenter * 0.5; // máx penalización 50%
+    // 2. Bordes: una caja pegada al borde suele estar cortada o movida al pasar por el lado
+    const m = 0.01;
+    const atEdge = x <= frameW * m || y <= frameH * m || x + w >= frameW * (1 - m) || y + h >= frameH * (1 - m);
+    const edgeScore = atEdge ? 0.3 : 1;
 
     // 3. Nitidez (varianza de Laplaciano sobre el recorte)
     const sharpness = _estimateSharpness(frameCanvas, det.bbox);
@@ -328,9 +333,9 @@ const SignTracker = (() => {
     // 4. Confianza del detector
     const confScore = det.score;
 
-    // Combinación ponderada
-    // Nitidez con más peso: una señal grande pero movida no sirve para evaluar
-    return sizeScore * 0.30 + sharpness * 0.42 + confScore * 0.18 + centerScore * 0.10;
+    // Combinación ponderada: tamaño y nitidez pesan parecido (grande pero movida no sirve;
+    // nítida pero diminuta tampoco)
+    return sizeScore * 0.40 + sharpness * 0.35 + confScore * 0.15 + edgeScore * 0.10;
   }
 
   // Estima nitidez con varianza del Laplaciano sobre una versión reducida del recorte
