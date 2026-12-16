@@ -37,3 +37,14 @@ Abre `http://localhost:8787/#t=<token>` o, desde fuera, la dirección de Tailsca
 `#t=<token>` al final: el navegador guarda el token y la dirección se puede añadir a favoritos.
 Desde esa página se suben el vídeo y su GPS (por trozos de 8 MB; si se corta, sigue donde se
 quedó), se procesan en cola de uno en uno y se ven los resultados con sus recortes.
+
+## Ficha de cada señal
+
+Desde «Ver y revisar», cada recorte (o el enlace «ficha») abre la señal en su propia pestaña
+(`/senal#r=<recorrido>&s=<señal>`). Muestra el recorte ampliable, el fotograma de origen con la
+señal recuadrada (lo saca ffmpeg del vídeo la primera vez que se pide y lo guarda en
+`resultados/<id>/fotogramas/`; vale también para recorridos ya procesados), la ortofoto PNOA del
+IGN (WMS público, sin clave) con el trayecto, la posición del vehículo y la dirección aproximada en
+la que se ve la señal, un enlace a Google Maps y la revisión: es señal / no / repetida / código,
+estado Bien / Revisar / Mal y defectos (caída, girada, tapada, dañada, ilegible). Cada cambio se
+guarda por separado, así que se pueden tener varias fichas y la lista abiertas a la vez.

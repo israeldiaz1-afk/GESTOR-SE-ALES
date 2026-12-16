@@ -13,7 +13,7 @@
    y se sitúa con el GPS del vehículo (posición aproximada). */
 const fs = require('fs');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn } = require('child_process');
 const { crearEntorno } = require('./entorno');
 
 function args(argv) {
@@ -26,41 +26,7 @@ function args(argv) {
   return o;
 }
 
-const FFMPEG = process.env.FFMPEG || 'ffmpeg';
-const FFPROBE = process.env.FFPROBE || 'ffprobe';
-
-// Localiza vídeo(s) y GPS del recorrido
-function localizar(entrada) {
-  const st = fs.statSync(entrada);
-  if (st.isDirectory()) {
-    const trozos = fs.readdirSync(entrada).filter(f => /^video-\d{4}\.(mp4|webm)$/.test(f)).sort();
-    let videos = trozos.map(f => path.join(entrada, f));
-    if (!videos.length) videos = fs.readdirSync(entrada).filter(f => /\.(mp4|webm)$/i.test(f)).sort().slice(0, 1).map(f => path.join(entrada, f));
-    if (!videos.length) throw new Error('No hay vídeo en ' + entrada);
-    const g = ['gps.json', ...fs.readdirSync(entrada).filter(f => /_gps\.json$/.test(f))].map(f => path.join(entrada, f)).find(f => fs.existsSync(f));
-    const id = fs.existsSync(path.join(entrada, 'meta.json')) ? (JSON.parse(fs.readFileSync(path.join(entrada, 'meta.json'), 'utf8')).id || path.basename(entrada)) : path.basename(entrada);
-    return { videos, gpsFile: g || null, id, base: entrada.replace(/[\\/]+$/, '') };
-  }
-  const dir = path.dirname(entrada), name = path.basename(entrada).replace(/\.(mp4|webm)$/i, '');
-  const g = path.join(dir, name + '_gps.json');
-  return { videos: [entrada], gpsFile: fs.existsSync(g) ? g : null, id: name.replace(/^recorrido_/, ''), base: path.join(dir, name) };
-}
-
-// Los trozos son pedazos consecutivos de un mismo MP4 fragmentado: se leen unidos (concat: de bytes)
-function fuente(videos) { return videos.length === 1 ? videos[0] : 'concat:' + videos.join('|'); }
-
-function sondear(src) {
-  const out = execFileSync(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
-    'stream=width,height,avg_frame_rate:stream_side_data=rotation:format=duration', '-of', 'json', src], { encoding: 'utf8' });
-  const j = JSON.parse(out);
-  const s = j.streams[0];
-  let rot = 0;
-  for (const sd of s.side_data_list || []) if (sd.rotation !== undefined) rot = Number(sd.rotation);
-  const swap = Math.abs(rot) % 180 === 90;
-  const [fn, fd] = String(s.avg_frame_rate || '30/1').split('/').map(Number);
-  const fps = fn && fd ? fn / fd : 30;
-  return { W: swap ? s.height : s.width, H: swap ? s.width : s.height, dur: Number(j.format && j.format.duration) || 0, rot, fps: fps > 1 && fps < 240 ? fps : 30 };
-}
+const { FFMPEG, localizar, fuente, sondear } = require('./video');
 
 // Lee fotogramas RGBA de tamaño fijo de la salida de ffmpeg, uno a uno y con contrapresión
 function lectorFotogramas(stream, size) {

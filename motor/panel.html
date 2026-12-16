@@ -42,6 +42,9 @@
   .corr { margin-top:4px; display:flex; gap:4px; }
   .corr input { flex:1; min-width:0; padding:6px; border-radius:6px; border:1px solid var(--line); background:#000; color:var(--txt); font-size:13px; }
   .corr-txt { color:var(--acc); font-weight:600; }
+  .est { display:inline-block; font-size:11px; padding:1px 6px; border-radius:8px; margin-left:4px; font-weight:600; color:#111; }
+  .est.bien { background:var(--ok); } .est.revisar { background:#ffa94d; } .est.mal { background:var(--err); }
+  .sig a.ficha { font-size:12px; }
   .dudosa { display:inline-block; font-size:11px; padding:1px 6px; border-radius:8px; border:1px solid var(--acc); color:var(--acc); margin-left:4px; font-weight:400; }
   .filtros button { padding:6px 10px; font-size:13px; }
   .filtros button.on { background:var(--acc); color:#111; border-color:var(--acc); }
@@ -211,8 +214,10 @@ async function ver(id) {
       if (s && Math.abs(s.tVideo - v.t) < 5) { rev.senales[k] = Object.assign({}, v, { t: s.tVideo }); n++; }
     }
     rev.faltan = prev.faltan || [];
+    guardarT = -1;   // se guarda entera una vez con las marcas pasadas
     aviso = `<p class="dim" style="color:var(--acc)">Este recorrido se volvió a procesar después de tu última revisión. Se mantienen ${n} marcas de las señales que siguen (el recorte puede haber cambiado de fotograma); las nuevas o cambiadas están sin revisar. La revisión anterior queda guardada aparte.</p>`;
   }
+  const ficha = s => `senal#r=${encodeURIComponent(id)}&s=${encodeURIComponent(s.id)}`;
   const img = s => `api/recorridos/${encodeURIComponent(id)}/resultado/${s.recorte}?t=${encodeURIComponent(token)}`;
   const d = $('detalle');
   d.hidden = false; $('lista').hidden = true;
@@ -224,10 +229,10 @@ async function ver(id) {
       <div class="row filtros" style="margin-top:8px"><div><button class="sec" data-f="todas">Todas</button> <button class="sec" data-f="pendientes">Sin revisar</button> <button class="sec" data-f="dudosas">Dudosas (${r.senales.filter(esDudosa).length})</button> <button class="sec" data-f="luces">¿Luz? (${r.senales.filter(s => s.posibleLuz).length})</button></div></div>
     </div>
     <datalist id="codigos">${catalogoCodigos.map(c => `<option value="${esc(c.codigo)}">${esc(c.etiqueta)}</option>`).join('')}</datalist>
-    <div class="grid" id="sigs">${r.senales.map(s => `<div class="sig" data-id="${esc(s.id)}"><img loading="lazy" src="${img(s)}" alt="">
+    <div class="grid" id="sigs">${r.senales.map(s => `<div class="sig" data-id="${esc(s.id)}"><a href="${ficha(s)}" target="_blank" rel="noopener" title="Abrir la ficha de la señal en otra pestaña"><img loading="lazy" src="${img(s)}" alt=""></a>
       <b>${s.codigo ? esc(codigoMotor(s)) : 'Sin código'}${esDudosa(s) ? '<span class="dudosa" title="Vista muy pocas veces y sin etiqueta del modelo: revísala primero">dudosa</span>' : ''}${s.posibleLuz ? '<span class="dudosa" title="Parece una luz encendida (semáforo, piloto); a veces es una señal al sol">¿luz?</span>' : ''}</b>
       <div class="dim">${esc(s.etiqueta || (s.etiquetaModelo ? '¿' + s.etiquetaModelo + '?' : ''))}${s.confianzaId != null ? ' · ' + Math.round(s.confianzaId * 100) + ' %' : ''}</div>
-      <div class="dim">${fmtT(s.tVideo)}${s.gps ? ` · <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${s.gps.lat}&mlon=${s.gps.lng}#map=19/${s.gps.lat}/${s.gps.lng}">mapa</a>` : ''}</div>
+      <div class="dim">${fmtT(s.tVideo)} · <a class="ficha" href="${ficha(s)}" target="_blank" rel="noopener">ficha</a>${s.gps ? ` · <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${s.gps.lat}&mlon=${s.gps.lng}#map=19/${s.gps.lat}/${s.gps.lng}">mapa</a>` : ''}</div>
       <div class="rev">${Object.keys(NOMBRE_R).map(k => `<button data-r="${k}" title="${NOMBRE_R[k]}">${{ ok: '✓', no: '✗', repe: 'Repe', codigo: 'Código' }[k]}</button>`).join('')}</div>
       <div class="corr" hidden><input list="codigos" placeholder="R-101, P-15a… o ?" autocomplete="off"></div>
       <div class="corr-txt"></div></div>`).join('')}</div>
@@ -241,6 +246,7 @@ async function ver(id) {
   $('volver').onclick = () => { guardarYa(); d.hidden = true; $('lista').hidden = false; refrescar(); };
   for (const el of d.querySelectorAll('.sig')) pintarSig(el);
   pintarFiltro(); pintarFaltan(); pintarResumen();
+  if (guardarT === -1) guardarTodo();
 
   $('sigs').onclick = (ev) => {
     const b = ev.target.closest('.rev button'); if (!b) return;
@@ -248,14 +254,15 @@ async function ver(id) {
     const actual = rev.senales[sid];
     if (actual && actual.r === b.dataset.r) delete rev.senales[sid];   // pulsar otra vez = deshacer
     else rev.senales[sid] = { r: b.dataset.r, t: s.tVideo, motor: codigoMotor(s), codigo: b.dataset.r === 'codigo' ? (actual && actual.codigo) || '' : undefined };
+    if (rev.senales[sid] && actual) { for (const k of ['estado', 'defectos', 'nota']) if (actual[k] !== undefined && rev.senales[sid][k] === undefined) rev.senales[sid][k] = actual[k]; }
     pintarSig(el);
     if (rev.senales[sid] && rev.senales[sid].r === 'codigo') el.querySelector('.corr input').focus();
-    cambiado();
+    cambiado(sid);
   };
   $('sigs').oninput = (ev) => {
     const inp = ev.target.closest('.corr input'); if (!inp) return;
     const el = inp.closest('.sig'), v = rev.senales[el.dataset.id];
-    if (v) { v.codigo = inp.value.trim(); el.querySelector('.corr-txt').textContent = v.codigo ? '→ ' + v.codigo : ''; cambiado(); }
+    if (v) { v.codigo = inp.value.trim(); el.querySelector('.corr-txt').textContent = v.codigo ? '→ ' + v.codigo : ''; cambiado(el.dataset.id); }
   };
   d.querySelector('.filtros').onclick = (ev) => { const b = ev.target.closest('button'); if (b) { filtro = b.dataset.f; pintarFiltro(); } };
   $('fAdd').onclick = () => {
@@ -264,11 +271,11 @@ async function ver(id) {
     rev.faltan.push({ t, codigo: $('fC').value.trim() || '?', nota: $('fN').value.trim() || undefined });
     rev.faltan.sort((a, b) => a.t - b.t);
     $('fT').value = $('fC').value = $('fN').value = '';
-    pintarFaltan(); cambiado(); $('fT').focus();
+    pintarFaltan(); cambiado('faltan'); $('fT').focus();
   };
   $('fLista').onclick = (ev) => {
     const b = ev.target.closest('button[data-i]'); if (!b) return;
-    rev.faltan.splice(Number(b.dataset.i), 1); pintarFaltan(); cambiado();
+    rev.faltan.splice(Number(b.dataset.i), 1); pintarFaltan(); cambiado('faltan');
   };
 }
 function pintarSig(el) {
@@ -278,7 +285,9 @@ function pintarSig(el) {
   const corr = el.querySelector('.corr');
   corr.hidden = !(v && v.r === 'codigo');
   if (v && v.r === 'codigo') corr.querySelector('input').value = v.codigo || '';
-  el.querySelector('.corr-txt').textContent = v && v.r === 'codigo' && v.codigo ? '→ ' + v.codigo : '';
+  const ESTADO = { bien: 'Bien', revisar: 'Revisar', mal: 'Mal' };
+  el.querySelector('.corr-txt').innerHTML = (v && v.r === 'codigo' && v.codigo ? '→ ' + esc(v.codigo) : '') +
+    (v && v.estado ? `<span class="est ${v.estado}" title="${esc((v.defectos || []).join(', '))}">${ESTADO[v.estado]}${v.defectos && v.defectos.length ? ' · ' + v.defectos.length : ''}</span>` : '');
   el.hidden = oculta(el);
 }
 function oculta(el) {
@@ -299,23 +308,51 @@ function pintarResumen() {
   const c = k => vals.filter(v => v.r === k).length;
   $('resumenRev').textContent = `Revisadas ${vals.length} de ${n} · ${c('ok')} correctas · ${c('no')} no son señal · ${c('repe')} repetidas · ${c('codigo')} con código corregido · ${rev.faltan.length} que faltan`;
 }
-function cambiado() {
+// Se guarda cada cambio por separado (una señal o la lista de las que faltan), para no pisar lo
+// que se marque a la vez en la ficha de una señal abierta en otra pestaña
+const pendientes = new Set();
+function cambiado(que) {
   pintarResumen();
+  if (que) pendientes.add(que);
   $('guardado').textContent = '· guardando…';
   clearTimeout(guardarT);
   guardarT = setTimeout(guardarYa, 700);
 }
-async function guardarYa() {
-  if (!guardarT) return;
-  clearTimeout(guardarT); guardarT = null;
+async function guardarTodo() {
+  guardarT = null;
   try {
     await api(`recorridos/${encodeURIComponent(revId)}/revision`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rev) });
     if ($('guardado')) $('guardado').textContent = '· guardado';
+  } catch (e) { if ($('guardado')) $('guardado').textContent = '· no se ha podido guardar (' + e.message + ')'; }
+}
+async function guardarYa() {
+  if (!guardarT) return;
+  clearTimeout(guardarT); guardarT = null;
+  const id = revId, cola = [...pendientes]; pendientes.clear();
+  try {
+    for (const q of cola) {
+      const ruta = `recorridos/${encodeURIComponent(id)}/revision/` + (q === 'faltan' ? 'faltan' : 'senales/' + encodeURIComponent(q));
+      const cuerpo = q === 'faltan' ? { procesado: rev.procesado, faltan: rev.faltan } : { procesado: rev.procesado, marca: rev.senales[q] || null };
+      try { await api(ruta, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cuerpo) }); }
+      catch (e) { if (e.status !== 409) pendientes.add(q); throw e; }
+    }
+    if ($('guardado')) $('guardado').textContent = '· guardado';
   } catch (e) {
-    if ($('guardado')) $('guardado').textContent = '· no se ha podido guardar (' + e.message + '), lo reintento';
-    guardarT = setTimeout(guardarYa, 5000);
+    if ($('guardado')) $('guardado').textContent = '· no se ha podido guardar (' + e.message + ')' + (e.status === 409 ? '' : ', lo reintento');
+    if (e.status !== 409) { for (const q of cola) pendientes.add(q); guardarT = setTimeout(guardarYa, 5000); }
   }
 }
+// Al volver a esta pestaña (por ejemplo, tras revisar en una ficha) se recogen las marcas del PC
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden || !revId || $('detalle').hidden || guardarT) return;
+  try {
+    const r = await api(`recorridos/${encodeURIComponent(revId)}/revision`);
+    if (!r || r.procesado !== rev.procesado || guardarT) return;
+    rev.senales = r.senales || {}; rev.faltan = r.faltan || [];
+    for (const el of document.querySelectorAll('#sigs .sig')) pintarSig(el);
+    pintarFaltan(); pintarResumen();
+  } catch {}
+});
 window.addEventListener('pagehide', guardarYa);
 
 const APP_URL = 'https://fase-1.gestor-se-ales.pages.dev/';

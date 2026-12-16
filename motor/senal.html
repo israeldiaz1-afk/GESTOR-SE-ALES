@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoadSign · Señal</title>
+<style>
+  :root { --bg:#101418; --card:#1a2027; --line:#2a323c; --txt:#e8edf2; --dim:#93a0ad; --acc:#f5c518; --ok:#3ecf8e; --err:#ff6b6b; --mid:#ffa94d; }
+  * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; font:15px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--txt); }
+  header { padding:10px 16px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; position:sticky; top:0; background:var(--bg); z-index:5; }
+  header h1 { font-size:16px; margin:0; }
+  main { padding:12px 16px 40px; max-width:1200px; margin:0 auto; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; margin:0 0 12px; }
+  .card > b:first-child { display:block; margin-bottom:6px; }
+  .dim { color:var(--dim); font-size:13px; }
+  a { color:var(--acc); }
+  button { background:var(--acc); color:#111; border:0; border-radius:8px; padding:8px 12px; font-weight:600; font-size:14px; cursor:pointer; }
+  button.sec { background:transparent; color:var(--txt); border:1px solid var(--line); }
+  button:disabled { opacity:.4; cursor:default; }
+  .cols { display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap:12px; }
+  @media (max-width: 800px) { .cols { grid-template-columns: 1fr; } }
+  .zoomable { width:100%; background:#000; border-radius:6px; cursor:zoom-in; display:block; }
+  #recorte { max-height:380px; object-fit:contain; image-rendering:auto; }
+  .aerea { position:relative; width:100%; aspect-ratio:1; background:#000; border-radius:6px; overflow:hidden; }
+  .aerea img, .aerea svg { position:absolute; inset:0; width:100%; height:100%; }
+  .datos { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; font-size:14px; }
+  .datos dt { color:var(--dim); }
+  .datos dd { margin:0; }
+  .opc { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 10px; }
+  .opc button { background:transparent; color:var(--txt); border:1px solid var(--line); font-weight:500; }
+  .opc button.on[data-r=ok], .opc button.on[data-e=bien] { background:var(--ok); border-color:var(--ok); color:#111; }
+  .opc button.on[data-r=no], .opc button.on[data-e=mal] { background:var(--err); border-color:var(--err); color:#111; }
+  .opc button.on[data-r=repe] { background:var(--dim); border-color:var(--dim); color:#111; }
+  .opc button.on[data-r=codigo], .opc button.on[data-e=revisar] { background:var(--mid); border-color:var(--mid); color:#111; }
+  .def label { display:flex; gap:8px; align-items:center; padding:5px 0; }
+  .def input { width:18px; height:18px; }
+  input[type=text], textarea { width:100%; padding:8px; border-radius:8px; border:1px solid var(--line); background:#0c1014; color:var(--txt); font:inherit; }
+  .marca { display:inline-block; font-size:12px; padding:1px 7px; border-radius:8px; border:1px solid var(--acc); color:var(--acc); margin-left:6px; }
+  #visor { position:fixed; inset:0; background:rgba(0,0,0,.92); z-index:20; overflow:auto; cursor:zoom-in; }
+  #visor img { display:block; margin:auto; }
+  #visor .cerrar { position:fixed; top:10px; right:10px; z-index:21; }
+  #visor .ayuda { position:fixed; bottom:8px; left:0; right:0; text-align:center; color:#ccc; font-size:13px; pointer-events:none; }
+</style>
+</head>
+<body>
+<header>
+  <div><h1 id="titulo">Señal</h1><div class="dim" id="sub"></div></div>
+  <div><button class="sec" id="ant" title="Anterior (←)">← Anterior</button> <button class="sec" id="sig" title="Siguiente (→)">Siguiente →</button> <a href="./" class="dim" style="margin-left:8px">Lista de recorridos</a></div>
+</header>
+<main>
+  <p id="aviso" class="dim" hidden></p>
+  <div class="cols">
+    <div>
+      <div class="card"><b>Recorte</b><img id="recorte" class="zoomable" alt=""><div class="dim">Pulsa para ampliar.</div></div>
+      <div class="card"><b>Fotograma de origen</b><img id="foto" class="zoomable" alt=""><div class="dim" id="fotoTxt">Sacando el fotograma del vídeo…</div></div>
+    </div>
+    <div>
+      <div class="card" id="revCard"><b>Revisión</b> <span class="dim" id="guardado"></span>
+        <div class="opc" id="opR">
+          <button data-r="ok">✓ Es señal</button><button data-r="no">✗ No es señal</button><button data-r="repe">Repetida</button><button data-r="codigo">Corregir código</button>
+        </div>
+        <div id="corr" hidden><input type="text" id="codigo" list="codigos" placeholder="R-101, P-15a… o ?" autocomplete="off"><datalist id="codigos"></datalist></div>
+        <div id="estadoBox">
+          <div class="dim" style="margin-top:8px">Estado</div>
+          <div class="opc" id="opE"><button data-e="bien">Bien</button><button data-e="revisar">Revisar</button><button data-e="mal">Mal</button></div>
+          <div class="dim">Defectos que se ven</div>
+          <div class="def" id="defs"></div>
+        </div>
+        <div class="dim" style="margin-top:8px">Nota</div>
+        <textarea id="nota" rows="2" maxlength="200"></textarea>
+      </div>
+      <div class="card"><b>Datos del motor</b><dl class="datos" id="datos"></dl></div>
+      <div class="card"><b>Vista aérea (ortofoto PNOA, IGN)</b>
+        <div id="aereaBox"></div>
+      </div>
+      <div class="card"><b>INCA urbano</b><div id="inca" class="dim">—</div></div>
+    </div>
+  </div>
+</main>
+<div id="visor" hidden><button class="sec cerrar" id="vCerrar">Cerrar ✕</button><img id="vImg" alt=""><div class="ayuda">Pulsa la imagen para ampliar más · Esc para cerrar</div></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const token = localStorage.getItem('rs_motor_token') || '';
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmtT = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return m + ':' + (s - m * 60).toFixed(1).padStart(4, '0'); };
+const DEFECTOS = [['caida', 'Falta o está caída'], ['girada', 'Girada o inclinada'], ['tapada', 'Tapada (vegetación u otro objeto)'], ['danada', 'Dañada (doblada, rota, pintadas o pegatinas)'], ['ilegible', 'Ilegible o muy descolorida']];
+const GPS_OFFSET_S = 1.1;   // el vídeo va ~1,1 s por detrás del GPS (igual que RouteLog.GPS_OFFSET_S)
+
+async function api(ruta, opts = {}) {
+  const r = await fetch('api/' + ruta, Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + token }, opts.headers || {}) }));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+  return j;
+}
+const url = (id, ruta) => `api/recorridos/${encodeURIComponent(id)}/${ruta}?t=${encodeURIComponent(token)}`;
+
+let rid = null, res = null, rev = null, gps = null, sid = null, s = null, marca = null, guardarT = null;
+const cache = {};
+
+function leerHash() { const h = new URLSearchParams(location.hash.slice(1)); return { r: h.get('r'), s: h.get('s') }; }
+
+async function cargar() {
+  const h = leerHash();
+  if (!token) { document.body.innerHTML = '<main><p>Abre primero la <a href="./">página del PC</a> con tu enlace.</p></main>'; return; }
+  if (!h.r || !h.s) { $('titulo').textContent = 'Falta la señal en la dirección'; return; }
+  if (h.r !== rid) {
+    rid = h.r;
+    [res, rev, gps] = await Promise.all([
+      api(`recorridos/${encodeURIComponent(rid)}/resultado/resultados.json`),
+      api(`recorridos/${encodeURIComponent(rid)}/revision`).catch(() => ({})),
+      api(`recorridos/${encodeURIComponent(rid)}/gps`).catch(() => []),
+    ]);
+    if (!rev || !rev.procesado) rev = { procesado: res.procesado, senales: {}, faltan: [] };
+    const otra = rev.procesado !== res.procesado;
+    $('aviso').hidden = !otra;
+    if (otra) $('aviso').innerHTML = 'Este recorrido se volvió a procesar después de tu última revisión. Abre antes «Ver y revisar» en la <a href="./">lista</a> para pasar tus marcas a los nuevos resultados; mientras tanto aquí no se guarda nada.';
+    if (!cache.codigos) cache.codigos = await api('catalogo').catch(() => []);
+    $('codigos').innerHTML = cache.codigos.map(c => `<option value="${esc(c.codigo)}">${esc(c.etiqueta)}</option>`).join('');
+  }
+  sid = h.s;
+  s = res.senales.find(x => String(x.id) === sid);
+  if (!s) { $('titulo').textContent = 'Esta señal no está en los resultados'; return; }
+  pintar();
+}
+
+function pintar() {
+  const i = res.senales.indexOf(s), n = res.senales.length;
+  document.title = `Señal ${i + 1} de ${n} · ${rid}`;
+  $('titulo').innerHTML = `Señal ${i + 1} de ${n}${s.dudosa ? '<span class="marca">dudosa</span>' : ''}${s.posibleLuz ? '<span class="marca">¿luz?</span>' : ''}`;
+  $('sub').textContent = `${rid} · ${fmtT(s.tVideo)} del vídeo`;
+  $('ant').disabled = i <= 0; $('sig').disabled = i >= n - 1;
+  $('recorte').src = url(rid, 'resultado/' + s.recorte);
+  $('foto').removeAttribute('src'); $('fotoTxt').textContent = 'Sacando el fotograma del vídeo…'; $('fotoTxt').hidden = false;
+  $('foto').src = url(rid, 'fotograma/' + encodeURIComponent(s.id));
+  const W = res.video.ancho, H = res.video.alto, b = s.bbox || [];
+  const pos = s.gps;
+  const filas = [
+    ['Código del motor', s.codigo ? esc(s.codigo + (s.valor != null ? ' ' + s.valor : '')) + (s.etiqueta ? ' · ' + esc(s.etiqueta) : '') : 'sin código' + (s.etiquetaModelo ? ` (el modelo dice ¿${esc(s.etiquetaModelo)}?)` : '')],
+    ['Segundo del vídeo', fmtT(s.tVideo)],
+    ['Veces vista', s.vecesVista ?? '—'],
+    ['Tamaño en el vídeo', b.length ? `${b[2]}×${b[3]} px (vídeo ${W}×${H})` : '—'],
+    ['Lado en la imagen', b.length ? (b[0] + b[2] / 2 < W / 2 ? 'izquierda' : 'derecha') : '—'],
+    ['Posición', pos ? `${pos.lat.toFixed(6)}, ${(pos.lng ?? pos.lon).toFixed(6)} <span class="dim">(del vehículo, aproximada${pos.acc ? ', ±' + Math.round(pos.acc) + ' m' : ''})</span>` : 'sin GPS'],
+  ];
+  $('datos').innerHTML = filas.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  pintarAerea();
+  pintarInca();
+  marca = rev.senales[sid] ? Object.assign({}, rev.senales[sid]) : null;
+  pintarRev();
+}
+
+$('foto').onload = () => { $('fotoTxt').hidden = true; };
+$('foto').onerror = () => { if ($('foto').getAttribute('src')) { $('fotoTxt').hidden = false; $('fotoTxt').textContent = 'No se ha podido sacar el fotograma (¿está el vídeo en el PC?).'; } };
+
+// ── Vista aérea: ortofoto PNOA del IGN (WMS público, sin clave) con el trayecto y la posición ──
+const R = 6378137;
+const merc = (lat, lon) => [R * lon * Math.PI / 180, R * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360))];
+function rumboEn(t) {
+  // Rumbo del vehículo: de la posición 2 s antes a la de 2 s después
+  const pts = (gps || []).filter(p => Math.abs(p.t - t) <= 4).sort((a, b) => a.t - b.t);
+  if (pts.length < 2) return null;
+  const a = pts[0], b = pts[pts.length - 1];
+  const dy = (b.lat - a.lat) * 111320, dx = (b.lon - a.lon) * 111320 * Math.cos(a.lat * Math.PI / 180);
+  if (Math.hypot(dx, dy) < 3) return null;   // parado: el rumbo no vale
+  return (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360;
+}
+function pintarAerea() {
+  const box = $('aereaBox'), pos = s.gps;
+  if (!pos) { box.innerHTML = '<div class="dim">Sin GPS: los vídeos grabados con la cámara del móvil no lo llevan. Graba con la app para tener posición.</div>'; return; }
+  const lat = pos.lat, lon = pos.lng ?? pos.lon;
+  const MED = 45;                                   // m de la imagen al borde
+  const k = 1 / Math.cos(lat * Math.PI / 180);      // escala de Mercator
+  const [cx, cy] = merc(lat, lon), half = MED * k, PX = 640;
+  const bbox = [cx - half, cy - half, cx + half, cy + half].map(v => v.toFixed(2)).join(',');
+  const wms = `https://www.ign.es/wms-inspire/pnoa-ma?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=OI.OrthoimageCoverage&STYLES=&CRS=EPSG:3857&BBOX=${bbox}&WIDTH=${PX}&HEIGHT=${PX}&FORMAT=image/jpeg`;
+  const xy = (la, lo) => { const [x, y] = merc(la, lo); return [(x - (cx - half)) / (2 * half) * PX, ((cy + half) - y) / (2 * half) * PX]; };
+  const t = s.tVideo - GPS_OFFSET_S;
+  const tramo = (gps || []).filter(p => Math.abs(p.t - t) <= 25).map(p => xy(p.lat, p.lon).map(v => v.toFixed(1)).join(',')).join(' ');
+  const rumbo = rumboEn(t);
+  let flecha = '', vista = '';
+  const px = m => m / (2 * MED) * PX;
+  if (rumbo != null) {
+    const r = rumbo * Math.PI / 180, L = px(10);
+    flecha = `<line x1="320" y1="320" x2="${320 + Math.sin(r) * L}" y2="${320 - Math.cos(r) * L}" stroke="#fff" stroke-width="4" marker-end="url(#pt)"/>`;
+    // Dirección aproximada en la que se ve la señal: ángulo horizontal según dónde cae en el fotograma
+    const W = res.video.ancho, H = res.video.alto, b = s.bbox || [];
+    if (b.length) {
+      const hfov = (W >= H ? 68 : 42) * Math.PI / 180;   // campo de visión aproximado del A56 (horizontal / vertical)
+      const off = Math.atan(((b[0] + b[2] / 2) / W - 0.5) * 2 * Math.tan(hfov / 2));
+      const d = r + off, L2 = px(40);
+      vista = `<line x1="320" y1="320" x2="${320 + Math.sin(d) * L2}" y2="${320 - Math.cos(d) * L2}" stroke="#f5c518" stroke-width="3" stroke-dasharray="10 7"/>`;
+    }
+  }
+  const gmaps = `https://www.google.com/maps/@?api=1&map_action=map&center=${lat},${lon}&zoom=20&basemap=satellite`;
+  box.innerHTML = `<div class="aerea"><img alt="Ortofoto PNOA" src="${wms}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'dim',style:'padding:12px',textContent:'No se ha podido cargar la ortofoto del IGN.'}))">
+    <svg viewBox="0 0 ${PX} ${PX}"><defs><marker id="pt" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#fff"/></marker></defs>
+      ${tramo ? `<polyline points="${tramo}" fill="none" stroke="#3ecf8e" stroke-width="3" stroke-opacity=".8"/>` : ''}
+      ${vista}${flecha}<circle cx="320" cy="320" r="8" fill="#ff6b6b" stroke="#fff" stroke-width="3"/>
+      <line x1="${PX - 20 - px(20)}" y1="${PX - 20}" x2="${PX - 20}" y2="${PX - 20}" stroke="#fff" stroke-width="4"/><text x="${PX - 20 - px(10)}" y="${PX - 28}" fill="#fff" font-size="16" text-anchor="middle" style="paint-order:stroke" stroke="#000" stroke-width="3">20 m</text>
+    </svg></div>
+    <div class="dim" style="margin-top:6px">Punto rojo: vehículo (GPS, aproximado). Verde: trayecto. Línea amarilla discontinua: dirección aproximada en la que se ve la señal. ${rumbo == null ? 'Sin rumbo (vehículo parado o poco GPS). ' : ''}<a href="${gmaps}" target="_blank" rel="noopener">Abrir en Google Maps</a></div>`;
+}
+
+// ── INCA urbano: inventario municipal alrededor de la posición ──
+async function pintarInca() {
+  const box = $('inca');
+  if (!s.gps) { box.textContent = 'Sin GPS: no se puede cruzar con el inventario.'; return; }
+  box.textContent = 'Buscando en el inventario…';
+  const pedida = sid;
+  try {
+    const j = await api(`recorridos/${encodeURIComponent(rid)}/inca/${encodeURIComponent(sid)}`);
+    if (pedida !== sid) return;
+    box.innerHTML = j.html || esc(j.texto || '—');
+  } catch (e) {
+    if (pedida !== sid) return;
+    box.textContent = e.status === 501 ? 'Pendiente: el cruce con INCA urbano todavía no está configurado en el PC.' : 'No se ha podido consultar INCA urbano: ' + e.message;
+  }
+}
+
+// ── Revisión ──
+$('defs').innerHTML = DEFECTOS.map(([k, t]) => `<label><input type="checkbox" value="${k}"> ${t}</label>`).join('');
+const esSenal = () => marca && (marca.r === 'ok' || marca.r === 'codigo');
+function pintarRev() {
+  for (const b of $('opR').querySelectorAll('button')) b.classList.toggle('on', !!marca && marca.r === b.dataset.r);
+  for (const b of $('opE').querySelectorAll('button')) b.classList.toggle('on', !!marca && marca.estado === b.dataset.e);
+  $('corr').hidden = !(marca && marca.r === 'codigo');
+  $('codigo').value = (marca && marca.codigo) || '';
+  $('estadoBox').hidden = !esSenal();
+  for (const c of $('defs').querySelectorAll('input')) c.checked = !!(marca && (marca.defectos || []).includes(c.value));
+  $('nota').value = (marca && marca.nota) || '';
+  $('guardado').textContent = '';
+}
+const codigoMotor = () => s.codigo ? s.codigo + (s.valor != null ? ' ' + s.valor : '') : '';
+$('opR').onclick = (ev) => {
+  const b = ev.target.closest('button'); if (!b) return;
+  if (marca && marca.r === b.dataset.r) marca = null;   // pulsar otra vez = deshacer
+  else marca = Object.assign(marca || {}, { r: b.dataset.r, t: s.tVideo, motor: codigoMotor() });
+  pintarRev(); cambiado();
+  if (marca && marca.r === 'codigo') $('codigo').focus();
+};
+$('opE').onclick = (ev) => {
+  const b = ev.target.closest('button'); if (!b || !marca) return;
+  marca.estado = marca.estado === b.dataset.e ? undefined : b.dataset.e;
+  pintarRev(); cambiado();
+};
+$('defs').onchange = () => {
+  if (!marca) return;
+  marca.defectos = [...$('defs').querySelectorAll('input:checked')].map(c => c.value);
+  // Con algún defecto, el estado no puede ser «Bien»: se propone «Revisar» si no hay otro
+  if (marca.defectos.length && (!marca.estado || marca.estado === 'bien')) marca.estado = 'revisar';
+  pintarRev(); cambiado();
+};
+$('codigo').oninput = () => { if (marca) { marca.codigo = $('codigo').value.trim(); cambiado(); } };
+$('nota').oninput = () => {
+  if (!marca) { if (!$('nota').value.trim()) return; marca = { r: 'ok', t: s.tVideo, motor: codigoMotor() }; pintarRev(); $('nota').focus(); }
+  marca.nota = $('nota').value.trim() || undefined; cambiado();
+};
+function cambiado() {
+  if (rev.procesado !== res.procesado) { $('guardado').textContent = '· no se guarda: recorrido procesado de nuevo'; return; }
+  $('guardado').textContent = '· guardando…';
+  clearTimeout(guardarT);
+  guardarT = setTimeout(guardarYa, 500);
+}
+async function guardarYa() {
+  if (!guardarT) return;
+  clearTimeout(guardarT); guardarT = null;
+  const id = sid, m = marca ? Object.assign({}, marca) : null;
+  try {
+    const r = await api(`recorridos/${encodeURIComponent(rid)}/revision/senales/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ procesado: res.procesado, marca: m }) });
+    if (r.marca) rev.senales[id] = r.marca; else delete rev.senales[id];
+    if (id === sid) $('guardado').textContent = '· guardado';
+  } catch (e) {
+    if (id === sid) $('guardado').textContent = '· no se ha podido guardar (' + e.message + ')';
+    if (e.status !== 409) { guardarT = setTimeout(guardarYa, 5000); }
+  }
+}
+window.addEventListener('pagehide', guardarYa);
+
+// ── Navegación ──
+function ir(d) {
+  guardarYa();
+  const i = res.senales.indexOf(s) + d;
+  if (i < 0 || i >= res.senales.length) return;
+  location.hash = `r=${encodeURIComponent(rid)}&s=${encodeURIComponent(res.senales[i].id)}`;
+}
+$('ant').onclick = () => ir(-1);
+$('sig').onclick = () => ir(1);
+document.addEventListener('keydown', (ev) => {
+  if (ev.target.closest('input, textarea')) return;
+  if (ev.key === 'Escape') cerrarVisor();
+  else if (!$('visor').hidden) return;
+  else if (ev.key === 'ArrowLeft') ir(-1);
+  else if (ev.key === 'ArrowRight') ir(1);
+});
+window.addEventListener('hashchange', () => cargar().catch(e => { $('titulo').textContent = 'Error: ' + e.message; }));
+
+// ── Visor ampliable: cada pulsación amplía (ajustada → ×2 → ×4 → ajustada) ──
+let zoom = 0;
+function abrirVisor(src) { $('vImg').src = src; zoom = 0; $('visor').hidden = false; ajustarVisor(); }
+function ajustarVisor() {
+  const img = $('vImg'), v = $('visor');
+  const nw = img.naturalWidth || 1, nh = img.naturalHeight || 1;
+  const fit = Math.min(v.clientWidth / nw, v.clientHeight / nh);
+  const f = [fit, Math.max(fit * 2, 1), Math.max(fit * 4, 2)][zoom];
+  img.style.width = Math.round(nw * f) + 'px';
+  img.style.marginTop = Math.max(0, (v.clientHeight - nh * f) / 2) + 'px';
+  v.style.cursor = zoom === 2 ? 'zoom-out' : 'zoom-in';
+}
+function cerrarVisor() { $('visor').hidden = true; }
+$('vImg').onload = ajustarVisor;
+$('visor').onclick = (ev) => {
+  if (ev.target.closest('.cerrar')) return cerrarVisor();
+  const v = $('visor'), rx = (ev.clientX + v.scrollLeft) / v.scrollWidth, ry = (ev.clientY + v.scrollTop) / v.scrollHeight;
+  zoom = (zoom + 1) % 3; ajustarVisor();
+  v.scrollLeft = rx * v.scrollWidth - v.clientWidth / 2; v.scrollTop = ry * v.scrollHeight - v.clientHeight / 2;
+};
+$('recorte').onclick = () => abrirVisor($('recorte').src);
+$('foto').onclick = () => { if ($('fotoTxt').hidden) abrirVisor($('foto').src); };
+
+cargar().catch(e => { $('titulo').textContent = 'Error: ' + e.message; });
+</script>
+</body>
+</html>

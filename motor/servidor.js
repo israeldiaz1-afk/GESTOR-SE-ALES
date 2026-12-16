@@ -18,6 +18,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const vm = require('vm');
+const { localizar, fuente, fotograma } = require('./video');
 
 const argv = process.argv.slice(2);
 const arg = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
@@ -73,17 +74,40 @@ function resumenRevision(id) {
   return { procesado: r.procesado || null, revisadas: Object.keys(r.senales).length, faltan: (r.faltan || []).length };
 }
 const RESPUESTAS = ['ok', 'no', 'repe', 'codigo'];
+// Estado de la señal y defectos que se ven en el recorte (solo si es una señal)
+const ESTADOS = ['bien', 'revisar', 'mal'];
+const DEFECTOS = ['caida', 'girada', 'tapada', 'danada', 'ilegible'];
+function limpiarMarca(v) {
+  const txt = (x, n) => x == null ? undefined : String(x).slice(0, n);
+  if (!v || !RESPUESTAS.includes(v.r)) return null;
+  const senal = v.r === 'ok' || v.r === 'codigo';
+  const defectos = senal && Array.isArray(v.defectos) ? DEFECTOS.filter(d => v.defectos.includes(d)) : [];
+  return { r: v.r, t: Number(v.t) || 0, motor: txt(v.motor, 40), codigo: v.r === 'codigo' ? txt(v.codigo, 40) : undefined, nota: txt(v.nota, 200),
+           estado: senal && ESTADOS.includes(v.estado) ? v.estado : undefined, defectos: defectos.length ? defectos : undefined };
+}
+const limpiarFaltan = l => (Array.isArray(l) ? l : []).slice(0, 500)
+  .map(f => ({ t: Math.max(0, Number(f && f.t) || 0), codigo: (f && f.codigo != null ? String(f.codigo).slice(0, 40) : ''), nota: f && f.nota != null ? String(f.nota).slice(0, 200) : undefined }));
 function limpiarRevision(b) {
   if (!b || typeof b !== 'object' || typeof b.procesado !== 'string') throw new Error('falta procesado');
-  const txt = (v, n) => v == null ? undefined : String(v).slice(0, n);
   const senales = {};
   for (const [k, v] of Object.entries(b.senales || {})) {
-    if (!/^[A-Za-z0-9_.-]{1,60}$/.test(k) || !v || !RESPUESTAS.includes(v.r)) continue;
-    senales[k] = { r: v.r, t: Number(v.t) || 0, motor: txt(v.motor, 40), codigo: v.r === 'codigo' ? txt(v.codigo, 40) : undefined, nota: txt(v.nota, 200) };
+    if (!okSid(k)) continue;
+    const m = limpiarMarca(v);
+    if (m) senales[k] = m;
   }
-  const faltan = (Array.isArray(b.faltan) ? b.faltan : []).slice(0, 500)
-    .map(f => ({ t: Math.max(0, Number(f && f.t) || 0), codigo: txt(f && f.codigo, 40) || '', nota: txt(f && f.nota, 200) }));
+  const faltan = limpiarFaltan(b.faltan);
   return { version: 1, procesado: b.procesado.slice(0, 40), senales, faltan, actualizado: new Date().toISOString() };
+}
+const okSid = k => /^[A-Za-z0-9_.-]{1,60}$/.test(k || '');
+// Cambia una sola parte de la revisión (una señal o la lista de las que faltan) sin pisar lo que
+// se haya marcado en otra pestaña. Si el recorrido se ha vuelto a procesar, se rechaza (409).
+function cambiarRevision(id, procesado, cambio) {
+  const r = leerRevision(id) || { version: 1, procesado, senales: {}, faltan: [] };
+  if (r.procesado !== procesado) { const e = new Error('el recorrido se ha vuelto a procesar: recarga la página'); e.status = 409; throw e; }
+  cambio(r);
+  r.actualizado = new Date().toISOString();
+  fs.writeFileSync(revisionFile(id), JSON.stringify(r, null, 1));
+  return r;
 }
 function guardarRevision(id, b) {
   const nueva = limpiarRevision(b);
@@ -109,6 +133,40 @@ function leerCatalogo() {
   }
   catalogo = [...vistos.values()].sort((a, b) => a.codigo.localeCompare(b.codigo, 'es', { numeric: true }));
   return catalogo;
+}
+
+// ── Fotograma de origen de cada señal (se saca del vídeo la primera vez que se pide y se guarda) ──
+let fotoActivos = 0;
+const fotoEspera = [];
+async function turnoFoto(fn) {
+  if (fotoActivos >= 2) await new Promise(r => fotoEspera.push(r));
+  fotoActivos++;
+  try { return await fn(); } finally { fotoActivos--; const n = fotoEspera.shift(); if (n) n(); }
+}
+const fotoEnCurso = new Map();
+async function fotogramaDe(id, sid) {
+  const res = JSON.parse(fs.readFileSync(path.join(RES, id, 'resultados.json'), 'utf8'));
+  const s = (res.senales || []).find(x => String(x.id) === sid) || (res.descartadasFijas || []).find(x => String(x.id) === sid);
+  if (!s) return null;
+  const dir = path.join(RES, id, 'fotogramas');
+  const f = path.join(dir, `${sid}_${Math.round(s.tVideo * 100)}.jpg`);
+  if (fs.existsSync(f)) return f;
+  if (fotoEnCurso.has(f)) return fotoEnCurso.get(f);
+  const p = turnoFoto(async () => {
+    fs.mkdirSync(dir, { recursive: true });
+    const rec = localizar(path.join(REC, id));
+    return fotograma(fuente(rec.videos), s.tVideo, s.bbox, f, { W: res.video && res.video.ancho, H: res.video && res.video.alto });
+  }).finally(() => fotoEnCurso.delete(f));
+  fotoEnCurso.set(f, p);
+  return p;
+}
+// Puntos GPS válidos del recorrido (para dibujar el trayecto en la vista aérea)
+function gpsDe(id) {
+  const rec = localizar(path.join(REC, id));
+  if (!rec.gpsFile) return [];
+  const g = JSON.parse(fs.readFileSync(rec.gpsFile, 'utf8'));
+  return ((g && g.gps) || []).filter(p => p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && p.acc != null && p.acc <= 30)
+    .map(p => ({ t: p.t, lat: p.lat, lon: p.lon, acc: p.acc, vel: p.vel ?? null, rumbo: p.rumbo ?? null }));
 }
 
 // ── Cola de proceso (un recorrido cada vez, en un proceso aparte) ──
@@ -193,6 +251,9 @@ async function manejar(req, res) {
   if (p.length === 0 || (p.length === 1 && p[0] === 'index.html')) {
     return enviar(res, 200, fs.readFileSync(path.join(__dirname, 'panel.html')), TIPOS['.html']);
   }
+  if (p.length === 1 && (p[0] === 'senal' || p[0] === 'senal.html')) {
+    return enviar(res, 200, fs.readFileSync(path.join(__dirname, 'senal.html')), TIPOS['.html']);
+  }
   if (p[0] !== 'api') return enviar(res, 404, { error: 'no existe' });
   if (!autorizado(req, url)) return enviar(res, 401, { error: 'token incorrecto' });
 
@@ -248,6 +309,43 @@ async function manejar(req, res) {
       });
       return;
     }
+  }
+  // PUT /api/recorridos/:id/revision/senales/:sid  (una marca; cuerpo { procesado, marca|null })
+  // PUT /api/recorridos/:id/revision/faltan        (cuerpo { procesado, faltan: [...] })
+  if (p[3] === 'revision' && req.method === 'PUT' && ((p[4] === 'senales' && okSid(p[5]) && p.length === 6) || (p[4] === 'faltan' && p.length === 5))) {
+    if (!fs.existsSync(dir)) return enviar(res, 404, { error: 'no existe' });
+    let cuerpo = '', grande = false;
+    req.setEncoding('utf8');
+    req.on('data', d => { cuerpo += d; if (cuerpo.length > 2e5) { grande = true; req.destroy(); } });
+    req.on('end', () => {
+      if (grande) return;
+      try {
+        const b = JSON.parse(cuerpo);
+        if (typeof b.procesado !== 'string') throw new Error('falta procesado');
+        const r = cambiarRevision(id, b.procesado.slice(0, 40), rv => {
+          if (p[4] === 'faltan') rv.faltan = limpiarFaltan(b.faltan);
+          else { const m = limpiarMarca(b.marca); if (m) rv.senales[p[5]] = m; else delete rv.senales[p[5]]; }
+        });
+        enviar(res, 200, p[4] === 'faltan' ? { faltan: r.faltan } : { marca: r.senales[p[5]] || null });
+      } catch (e) { enviar(res, e.status || 400, { error: e.message }); }
+    });
+    return;
+  }
+  // GET /api/recorridos/:id/fotograma/:sid  (fotograma de origen con la señal recuadrada)
+  if (p[3] === 'fotograma' && okSid(p[4]) && p.length === 5 && req.method === 'GET') {
+    if (!fs.existsSync(path.join(RES, id, 'resultados.json'))) return enviar(res, 404, { error: 'sin resultados' });
+    let f;
+    try { f = await fotogramaDe(id, p[4]); } catch (e) { return enviar(res, 500, { error: e.message }); }
+    if (!f) return enviar(res, 404, { error: 'no existe' });
+    return enviar(res, 200, fs.readFileSync(f), TIPOS['.jpg']);
+  }
+  // GET /api/recorridos/:id/inca/:sid  (inventario municipal alrededor de la señal)
+  if (p[3] === 'inca' && okSid(p[4]) && p.length === 5 && req.method === 'GET') {
+    if (!config.inca) return enviar(res, 501, { error: 'INCA urbano sin configurar' });
+  }
+  // GET /api/recorridos/:id/gps
+  if (p[3] === 'gps' && p.length === 4 && req.method === 'GET') {
+    try { return enviar(res, 200, gpsDe(id)); } catch (e) { return enviar(res, 404, { error: e.message }); }
   }
   // Archivos: GET (cuánto hay), PUT ?offset=N (añadir trozo), POST …/fin?bytes=N (cerrar)
   if (p[3] === 'archivos' && okNombre(p[4])) {
