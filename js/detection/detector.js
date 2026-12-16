@@ -177,7 +177,11 @@ const Detector = (() => {
         // Con varias ventanas, el código solo se da si la etiqueta ganadora sale en al menos la
         // mitad de ellas; si no, la señal queda para revisar con la sugerencia (mejor sin código
         // que con uno equivocado)
-        const mayoria = wins.length < 2 || (ranked[0] && ranked[0].n >= Math.ceil(wins.length / 2));
+        let mayoria = wins.length < 2 || (ranked[0] && ranked[0].n >= Math.ceil(wins.length / 2));
+        // Límites de velocidad: si alguna ventana lee otra cifra, no se da código (un 50 por un 80
+        // es un dato peor que ninguno)
+        const VEL = /^forb_speed_over_\d+$/;
+        if (ranked[0] && VEL.test(ranked[0].det.label) && ranked.some(v => v !== ranked[0] && VEL.test(v.det.label))) mayoria = false;
         {
           if (raw.length > 0) {
             const mapped = ClassMapper.map(raw[0]);

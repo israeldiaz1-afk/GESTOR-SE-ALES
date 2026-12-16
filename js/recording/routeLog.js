@@ -170,13 +170,14 @@ const RouteLog = (() => {
   // Medido en el vídeo de referencia (12/12/2026, 56 pistas): las 24 señales reales dan
   // rojo-brillante ≤ 0,005 y verde-brillante ≤ 0,028; 16 de 17 luces superan los umbrales.
   const LIGHT_RED = 0.025, LIGHT_GREEN = 0.06, LIGHT_MAX_WHITE = 0.04;
+  const LIGHT_MAX_BLUE = 0.06;   // con esta fracción de azul saturado no es una luz
 
   // data: RGBA (getImageData) de w×h; margin: fracción de cada borde que se ignora
   // (el recorte lleva un 15 % de margen alrededor de la caja)
   function lightFeatures(data, w, h, margin = 0.115) {
     const x0 = Math.floor(w * margin), x1 = Math.ceil(w * (1 - margin));
     const y0 = Math.floor(h * margin), y1 = Math.ceil(h * (1 - margin));
-    let n = 0, red = 0, green = 0, white = 0;
+    let n = 0, red = 0, green = 0, white = 0, blue = 0;
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       const i = (y * w + x) * 4;
       const r = data[i] / 255, g = data[i + 1] / 255, b = data[i + 2] / 255;
@@ -184,18 +185,23 @@ const RouteLog = (() => {
       const sat = mx > 0 ? d / mx : 0;
       n++;
       if (mx > 0.8 && sat < 0.2) { white++; continue; }
-      if (mx <= 0.85 || sat <= 0.45) continue;
+      if (mx <= 0.3 || sat <= 0.45) continue;
       let hue;
       if (mx === r) hue = (60 * ((g - b) / d) + 360) % 360;
       else if (mx === g) hue = 60 * ((b - r) / d) + 120;
       else hue = 60 * ((r - g) / d) + 240;
+      // azul de pintura (fondo de señal), aunque no brille
+      if (hue >= 200 && hue < 260) { blue++; continue; }
+      // rojo y verde solo si brillan (luz encendida)
+      if (mx <= 0.85) continue;
       if (hue < 30 || hue > 330) red++;
       else if (hue > 140 && hue < 200) green++;
     }
-    return n ? { red: red / n, green: green / n, white: white / n } : { red: 0, green: 0, white: 0 };
+    return n ? { red: red / n, green: green / n, white: white / n, blue: blue / n } : { red: 0, green: 0, white: 0, blue: 0 };
   }
   function isLight(f) {
-    return !!f && (f.red >= LIGHT_RED || f.green >= LIGHT_GREEN) && f.white < LIGHT_MAX_WHITE;
+    // Un semáforo o un piloto no tiene azul saturado; una R-308 (aro rojo, fondo azul) sí
+    return !!f && (f.red >= LIGHT_RED || f.green >= LIGHT_GREEN) && f.white < LIGHT_MAX_WHITE && !((f.blue || 0) >= LIGHT_MAX_BLUE);
   }
 
   /* Objetos fijos en la imagen (capó, salpicadero, reflejos en el parabrisas): la misma caja
