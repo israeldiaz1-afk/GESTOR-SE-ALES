@@ -14,13 +14,19 @@ const RecordUI = (() => {
       Toast.show('Este navegador no permite grabar recorridos (falta MediaRecorder u OPFS).', 'error', 4000);
       return;
     }
+    // Se graba en horizontal: más ancho de calle (las señales están a los lados) y menos
+    // salpicadero y cielo. La pantalla completa se pide aquí, aún dentro del toque del usuario.
+    const fs = _enterFullscreen();
+    document.body.classList.add('rec-open');
     Screens.show('record');
     _setIdle();
+    await _lockLandscape(fs);
     try {
       await Camera.start($('record-feed'), { uhd: true });
       _stream = $('record-feed').srcObject;
     } catch (e) {
       Toast.show(e.message, 'error');
+      document.body.classList.remove('rec-open'); _unlockOrientation();
       Screens.back();
       return;
     }
@@ -41,8 +47,24 @@ const RecordUI = (() => {
     _refreshHome();
   }
 
+  function _enterFullscreen() {
+    const standalone = window.matchMedia && matchMedia('(display-mode: standalone)').matches;
+    if (standalone || document.fullscreenElement || !document.documentElement.requestFullscreen) return Promise.resolve();
+    try { return document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch { return Promise.resolve(); }
+  }
+  async function _lockLandscape(fs) {
+    try { await fs; await screen.orientation.lock('landscape'); }
+    catch { Toast.show('Pon el móvil en horizontal para grabar', 'info', 3500); }
+  }
+  function _unlockOrientation() {
+    try { screen.orientation.lock('portrait-primary').catch(() => {}); } catch {}
+    try { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); } catch {}
+  }
+
   // Al salir de la pantalla: cámara, GPS y Wake Lock fuera
   function _close() {
+    _unlockOrientation();
+    document.body.classList.remove('rec-open');
     if (_watchId !== null) { navigator.geolocation.clearWatch(_watchId); _watchId = null; }
     Camera.stop();
     _stream = null;
