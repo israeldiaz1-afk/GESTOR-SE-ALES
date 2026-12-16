@@ -82,11 +82,15 @@ const RouteProcessor = (() => {
   // Quita las luces encendidas (pilotos, semáforos), identifica y sitúa con el GPS
   async function _identify(best, gps, onIdentify, keepWindows) {
     const before = best.length;
+    const lightSigns = [];   // las descartadas, con sus medidas, para poder revisarlas
     best = best.filter(s => {
       try {
         const c = s.crop;
         const f = RouteLog.lightFeatures(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width, c.height);
-        return !RouteLog.isLight(f);
+        if (!RouteLog.isLight(f)) return true;
+        s.lightFeatures = f; s.tVideo = (s.bestT ?? s.ts) / 1000;
+        lightSigns.push(s);
+        return false;
       } catch { return true; }
     });
     const lights = before - best.length;
@@ -96,7 +100,7 @@ const RouteProcessor = (() => {
       s.tVideo = tv;
       s.gps = RouteLog.positionAt(gps || [], tv);
     }
-    return { best, lights };
+    return { best, lights, lightSigns };
   }
 
   // Tras analizar todo: identifica todas las pistas (móvil)
@@ -108,8 +112,9 @@ const RouteProcessor = (() => {
 
   /* Procesado largo (motor del PC): cada pista se identifica en cuanto se cierra y se suelta
      su memoria. Llamar a closeTracks(tSegundos) tras cada análisis y closeTracks(Infinity) al final.
-     onSign(señal) recibe cada señal ya identificada (con su recorte) para guardarla. */
-  function createCloser(gps, onSign) {
+     onSign(señal) recibe cada señal ya identificada (con su recorte) para guardarla; onLight, si se
+     da, cada pista descartada como luz encendida (con su recorte y s.lightFeatures). */
+  function createCloser(gps, onSign, onLight) {
     const st = { lights: 0, signs: 0, idMs: 0 };
     return {
       stats: st,
@@ -121,6 +126,7 @@ const RouteProcessor = (() => {
           const r = await _identify(closed, gps, null, true);
           st.lights += r.lights; st.signs += r.best.length; st.idMs += performance.now() - t1;
           for (const s of r.best) await onSign(s);
+          if (onLight) for (const s of r.lightSigns) await onLight(s);
         }
         if (now !== Infinity) SignTracker.pruneClosed(now);
       },

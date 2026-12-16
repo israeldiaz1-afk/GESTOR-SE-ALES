@@ -107,7 +107,7 @@ async function procesar(entrada, opts = {}) {
   const an = RouteProcessor.createAnalyser(W, H, { fine: fina });
   // Cada señal se identifica y se guarda en cuanto sale de la imagen: la memoria no crece con la duración
   fs.mkdirSync(path.join(salida, 'recortes'), { recursive: true });
-  const senales = [];
+  const senales = [], luces = [];
   const closer = RouteProcessor.createCloser(gps, async (s) => {
     const crop = `recortes/${s.id}.jpg`;
     try { fs.writeFileSync(path.join(salida, crop), await s.crop.encode('jpeg', 92)); } catch (e) { log('warn', 'recorte ' + s.id + ': ' + e.message); }
@@ -120,6 +120,14 @@ async function procesar(entrada, opts = {}) {
       tVideo: +Number(s.tVideo).toFixed(2), vecesVista: s.timesDetected, calidad: +Number(s.qualityScore || 0).toFixed(3),
       bbox: (s.bbox || []).map(Math.round), gps: s.gps, recorte: crop, votos: s.votos || undefined,
     });
+  }, async (s) => {
+    // Descartadas como luz: se guardan aparte para poder comprobar que lo eran
+    const crop = `recortes/luz_${s.id}.jpg`;
+    try { fs.writeFileSync(path.join(salida, crop), await s.crop.encode('jpeg', 85)); } catch (e) { log('warn', 'recorte luz ' + s.id + ': ' + e.message); }
+    s.crop = null;
+    const f = s.lightFeatures || {};
+    luces.push({ id: s.id, tVideo: +Number(s.tVideo).toFixed(2), vecesVista: s.timesDetected, bbox: (s.bbox || []).map(Math.round), recorte: crop,
+                 rojo: +(f.red || 0).toFixed(3), verde: +(f.green || 0).toFixed(3), blanco: +(f.white || 0).toFixed(3), azul: +(f.blue || 0).toFixed(3) });
   });
   const posibles = () => closer.stats.signs + SignTracker.getActiveCount();
   const ff = spawn(FFMPEG, ['-v', 'error', '-nostdin', '-i', src, '-vf', `fps=${1 / paso}`, '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
@@ -176,6 +184,7 @@ async function procesar(entrada, opts = {}) {
              hilos: env.threads, teselas: an.tiles.length, teselaFina: fina || null, votos },
     senales,
     descartadasFijas,
+    descartadasLuces: luces.sort((a, b) => a.tVideo - b.tVideo),
   };
   fs.writeFileSync(path.join(salida, 'resultados.json'), JSON.stringify(resultado, null, 1));
   if (opts.json) console.log(JSON.stringify({ fin: true, senales: senales.length, conCodigo: senales.filter(s => s.identificada).length, luces: fin.stats.lights, fijas: descartadasFijas.length, dudosas }));
