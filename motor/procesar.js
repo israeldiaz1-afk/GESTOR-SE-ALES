@@ -160,7 +160,7 @@ async function procesar(entrada, opts = {}) {
   // Fuera lo que está fijo en la imagen (capó, salpicadero, reflejos): se repite en el mismo sitio todo el recorrido
   const fijas = new Set(RouteLog.fixedInImage(senales.map(s => ({ id: s.id, bbox: s.bbox, t: s.tVideo, conCodigo: !!s.codigo }))));
   const descartadasFijas = senales.filter(s => fijas.has(s.id)).map(s => ({ id: s.id, tVideo: s.tVideo, bbox: s.bbox, recorte: s.recorte }));
-  if (fijas.size) { for (let i = senales.length - 1; i >= 0; i--) if (fijas.has(senales[i].id)) senales.splice(i, 1); log(`${fijas.size} cajas fijas en la imagen descartadas`); }
+  if (fijas.size) { for (let i = senales.length - 1; i >= 0; i--) if (fijas.has(senales[i].id)) senales.splice(i, 1); log('info', `${fijas.size} cajas fijas en la imagen descartadas`); }
   const resultado = {
     version: 1, motor: 'pc', appVersion: APP_CONFIG && APP_CONFIG.version, recorrido: rec.id,
     procesado: new Date().toISOString(),
