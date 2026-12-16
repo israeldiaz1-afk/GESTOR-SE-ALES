@@ -26,7 +26,7 @@ function args(argv) {
   return o;
 }
 
-const { FFMPEG, localizar, fuente, sondear } = require('./video');
+const { FFMPEG, localizar, fuente, sondear, desfaseRejilla } = require('./video');
 
 // Lee fotogramas RGBA de tamaño fijo de la salida de ffmpeg, uno a uno y con contrapresión
 function lectorFotogramas(stream, size) {
@@ -134,7 +134,9 @@ async function procesar(entrada, opts = {}) {
   const gdoc = rec.gpsFile ? JSON.parse(fs.readFileSync(rec.gpsFile, 'utf8')) : null;
   const gps = (gdoc && gdoc.gps) || [];
   const src = fuente(rec.videos);
-  const { W, H, dur, fps } = sondear(src);
+  const info = sondear(src);
+  const { W, H, dur, fps } = info;
+  const desfase = desfaseRejilla(info, paso);   // para que tVideo sea el segundo real del vídeo (el de «-ss»)
   const size = W * H * 4;
   console.log(`Recorrido ${rec.id}: ${rec.videos.length} archivo(s), ${W}×${H}, ${fmt(dur)}, GPS ${gps.length} puntos, ${env.threads} hilos`);
 
@@ -186,7 +188,7 @@ async function procesar(entrada, opts = {}) {
   for (;;) {
     const buf = await siguiente();
     if (!buf) break;
-    const t = k * paso;
+    const t = k * paso + desfase;
     an.ctx.putImageData(new env.ImageData(new Uint8ClampedArray(buf.buffer, buf.byteOffset, size), W, H), 0, 0);
     try { await an.analyse(t); await closer.closeTracks(t); } catch (e) { log('warn', 'análisis ' + t + ': ' + e.message); }
     // Los lienzos y píxeles temporales viven fuera del montón de JS y el recolector no los ve:
@@ -244,7 +246,7 @@ async function procesar(entrada, opts = {}) {
   const dudosas = senales.filter(s => s.dudosa).length;
   const resultado = {
     version: 1, motor: 'pc', appVersion: APP_CONFIG && APP_CONFIG.version, recorrido: rec.id,
-    procesado: new Date().toISOString(),
+    procesado: new Date().toISOString(), tiempoReal: true,
     nota: 'gps = posición aproximada del vehículo en el mejor fotograma, no de la señal',
     video: { archivos: rec.videos.map(v => path.basename(v)), ancho: W, alto: H, duracion: dur },
     stats: { analisis: an.samples, pasoS: paso, msPorAnalisis: Math.round(an.msPerSample()), analisisS: Math.round(analisisS),

@@ -18,7 +18,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const vm = require('vm');
-const { localizar, fuente, fotograma } = require('./video');
+const { localizar, fuente, fotograma, sondear, desfaseRejilla } = require('./video');
 
 const argv = process.argv.slice(2);
 const arg = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
@@ -150,13 +150,17 @@ async function fotogramaDe(id, sid) {
   const s = (res.senales || []).find(x => String(x.id) === sid) || (res.descartadasFijas || []).find(x => String(x.id) === sid);
   if (!s) return null;
   const dir = path.join(RES, id, 'fotogramas');
-  const f = path.join(dir, `${sid}_${Math.round(s.tVideo * 100)}.jpg`);
+  const f = path.join(dir, `${sid}_${Math.round(s.tVideo * 100)}b.jpg`);   // «b»: con el desfase de la rejilla corregido
   if (fs.existsSync(f)) return f;
   if (fotoEnCurso.has(f)) return fotoEnCurso.get(f);
   const p = turnoFoto(async () => {
     fs.mkdirSync(dir, { recursive: true });
-    const rec = localizar(path.join(REC, id));
-    return fotograma(fuente(rec.videos), s.tVideo, s.bbox, f, { W: res.video && res.video.ancho, H: res.video && res.video.alto });
+    const rec = localizar(path.join(REC, id)), src = fuente(rec.videos);
+    // Resultados de antes del 17/12: tVideo contaba desde la rejilla de «fps», no desde el inicio
+    // del archivo (salvo los recortes del repaso, que ya iban con «-ss»)
+    let t = s.tVideo;
+    if (!res.tiempoReal && !s.recorteMejorado) t += desfaseRejilla(sondear(src), (res.stats && res.stats.pasoS) || 0.125);
+    return fotograma(src, t, s.bbox, f, { W: res.video && res.video.ancho, H: res.video && res.video.alto });
   }).finally(() => fotoEnCurso.delete(f));
   fotoEnCurso.set(f, p);
   return p;

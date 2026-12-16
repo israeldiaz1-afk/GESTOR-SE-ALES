@@ -31,7 +31,7 @@ function fuente(videos) { return videos.length === 1 ? videos[0] : 'concat:' + v
 
 function sondear(src) {
   const out = execFileSync(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
-    'stream=width,height,avg_frame_rate:stream_side_data=rotation:format=duration', '-of', 'json', src], { encoding: 'utf8' });
+    'stream=width,height,avg_frame_rate,start_time:stream_side_data=rotation:format=duration,start_time', '-of', 'json', src], { encoding: 'utf8' });
   const j = JSON.parse(out);
   const s = j.streams[0];
   let rot = 0;
@@ -39,8 +39,14 @@ function sondear(src) {
   const swap = Math.abs(rot) % 180 === 90;
   const [fn, fd] = String(s.avg_frame_rate || '30/1').split('/').map(Number);
   const fps = fn && fd ? fn / fd : 30;
-  return { W: swap ? s.height : s.width, H: swap ? s.width : s.height, dur: Number(j.format && j.format.duration) || 0, rot, fps: fps > 1 && fps < 240 ? fps : 30 };
+  const vStart = Number(s.start_time) || 0, fStart = Number(j.format && j.format.start_time) || 0;
+  return { W: swap ? s.height : s.width, H: swap ? s.width : s.height, dur: Number(j.format && j.format.duration) || 0, rot, fps: fps > 1 && fps < 240 ? fps : 30, vStart, fStart };
 }
+
+// ffmpeg «fps=N» empieza su rejilla en el primer fotograma de vídeo redondeado al paso, no en 0:
+// el fotograma k que entrega está en k·paso + este desfase, contado como cuenta «-ss» (desde el
+// inicio del archivo). En los MP4 del móvil el vídeo empieza unas décimas después que el audio.
+function desfaseRejilla(info, paso) { return Math.round((info.vStart || 0) / paso) * paso - (info.fStart || 0); }
 
 // Fotograma del segundo t con la caja [x, y, w, h] (en píxeles del vídeo ya girado) recuadrada,
 // reducido a 1920 px de ancho como mucho, en JPEG. El recuadro deja un margen alrededor de la caja
@@ -69,4 +75,4 @@ function fotograma(src, t, bbox, destino, { W, H } = {}) {
   });
 }
 
-module.exports = { FFMPEG, FFPROBE, localizar, fuente, sondear, fotograma };
+module.exports = { FFMPEG, FFPROBE, localizar, fuente, sondear, fotograma, desfaseRejilla };
