@@ -83,7 +83,8 @@ function limpiarMarca(v) {
   const senal = v.r === 'ok' || v.r === 'codigo';
   const defectos = senal && Array.isArray(v.defectos) ? DEFECTOS.filter(d => v.defectos.includes(d)) : [];
   return { r: v.r, t: Number(v.t) || 0, motor: txt(v.motor, 40), codigo: v.r === 'codigo' ? txt(v.codigo, 40) : undefined, nota: txt(v.nota, 200),
-           estado: senal && ESTADOS.includes(v.estado) ? v.estado : undefined, defectos: defectos.length ? defectos : undefined };
+           estado: senal && ESTADOS.includes(v.estado) ? v.estado : undefined, defectos: defectos.length ? defectos : undefined,
+           inca: Number.isInteger(v.inca) && v.inca > 0 ? v.inca : (v.inca === 0 ? 0 : undefined) };
 }
 const limpiarFaltan = l => (Array.isArray(l) ? l : []).slice(0, 500)
   .map(f => ({ t: Math.max(0, Number(f && f.t) || 0), codigo: (f && f.codigo != null ? String(f.codigo).slice(0, 40) : ''), nota: f && f.nota != null ? String(f.nota).slice(0, 200) : undefined }));
@@ -167,6 +168,79 @@ function gpsDe(id) {
   const g = JSON.parse(fs.readFileSync(rec.gpsFile, 'utf8'));
   return ((g && g.gps) || []).filter(p => p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && p.acc != null && p.acc <= 30)
     .map(p => ({ t: p.t, lat: p.lat, lon: p.lon, acc: p.acc, vel: p.vel ?? null, rumbo: p.rumbo ?? null }));
+}
+
+// ── INCA urbano: soportes inventariados alrededor de la señal ──
+// WFS público del inventario municipal (licencia del Ayuntamiento). Cada soporte trae su posición,
+// el tipo de soporte y las señales que lleva, codificadas en el nombre de la imagen del grupo
+// (@011COD6953@021COD10811 = posición 01 tipo 6953, posición 02 tipo 10811; tipos internos de INCA).
+const INCA_WMS = (config.inca && config.inca.url) || 'https://wms.incaurbano.com/zaragoza677_wms';
+const GPS_OFFSET_S = 1.1;     // igual que RouteLog.GPS_OFFSET_S
+const incaCache = new Map();
+function rumboVehiculo(gps, t) {
+  const pts = gps.filter(p => Math.abs(p.t - t) <= 4).sort((a, b) => a.t - b.t);
+  if (pts.length < 2) return null;
+  const a = pts[0], b = pts[pts.length - 1];
+  const dy = (b.lat - a.lat) * 111320, dx = (b.lon - a.lon) * 111320 * Math.cos(a.lat * Math.PI / 180);
+  if (Math.hypot(dx, dy) < 3) return null;
+  return (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360;
+}
+// Dirección en la que se ve la señal: rumbo del vehículo más el ángulo según dónde cae en el fotograma
+function rumboVista(rumbo, bbox, W, H) {
+  if (rumbo == null || !bbox || bbox.length !== 4 || !W) return null;
+  const hfov = (W >= H ? 68 : 42) * Math.PI / 180;     // campo de visión aproximado del A56
+  const off = Math.atan(((bbox[0] + bbox[2] / 2) / W - 0.5) * 2 * Math.tan(hfov / 2)) * 180 / Math.PI;
+  return (rumbo + off + 360) % 360;
+}
+async function incaDe(id, sid) {
+  const res = JSON.parse(fs.readFileSync(path.join(RES, id, 'resultados.json'), 'utf8'));
+  const s = (res.senales || []).find(x => String(x.id) === sid);
+  if (!s) return null;
+  if (!s.gps) return { sinGps: true };
+  const clave = `${id}/${sid}/${s.tVideo}`;
+  const c = incaCache.get(clave);
+  if (c && Date.now() - c.cuando < 3600e3) return c.r;
+  const lat0 = s.gps.lat, lon0 = s.gps.lng ?? s.gps.lon;
+  let gps = [];
+  try { gps = gpsDe(id); } catch {}
+  const rumbo = rumboVehiculo(gps, s.tVideo - GPS_OFFSET_S);
+  const vista = rumboVista(rumbo, s.bbox, res.video && res.video.ancho, res.video && res.video.alto);
+  const R = 60, kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 111320;
+  const bb = [lon0 - R / kx, lat0 - R / ky, lon0 + R / kx, lat0 + R / ky].map(v => v.toFixed(7)).join(',');
+  const u = `${INCA_WMS}?service=WFS&version=1.1.0&request=GetFeature&typeName=traffic_signs_soportes_hist_geoserver&outputFormat=application/json&srsName=EPSG:4326&bbox=${bb},EPSG:4326&maxFeatures=300`;
+  const r = await fetch(u, { signal: AbortSignal.timeout(20000) });
+  if (!r.ok) throw new Error('INCA respondió ' + r.status);
+  const j = await r.json();
+  const ahora = new Date().toISOString();
+  const soportes = [];
+  for (const f of j.features || []) {
+    const p = f.properties || {};
+    if (p.fecha_hasta && p.fecha_hasta < ahora) continue;          // dado de baja
+    const ring = (p.poste_bbox || f.geometry || {}).coordinates;
+    const pts = ring && ring[0] ? ring[0].slice(0, -1) : [];
+    if (!pts.length) continue;
+    const lon = pts.reduce((a, q) => a + q[0], 0) / pts.length, lat = pts.reduce((a, q) => a + q[1], 0) / pts.length;
+    const dx = (lon - lon0) * kx, dy = (lat - lat0) * ky, dist = Math.hypot(dx, dy);
+    if (dist > R) continue;
+    // Cerca de la línea de vista y delante del vehículo puntúa mejor; sin rumbo, la más cercana
+    let puntos = dist;
+    if (vista != null) {
+      const b = vista * Math.PI / 180, delante = dx * Math.sin(b) + dy * Math.cos(b), lado = Math.abs(dx * Math.cos(b) - dy * Math.sin(b));
+      puntos = delante >= -3 ? lado + 0.15 * Math.max(0, delante) : 100 + dist;
+    }
+    const grupo = p.grupo_img_url ? String(p.grupo_img_url) : null;
+    const nombreGrupo = grupo ? grupo.split('/').pop() : '';
+    const tipos = [...nombreGrupo.matchAll(/@(\d{2})(\d)([A-Z]{3})(\d+)/g)].map(m => ({ posicion: Number(m[1]), cara: Number(m[2]), tipoInca: m[3] === 'COD' ? m[4] : m[3] + m[4] }));
+    if (!tipos.length) puntos += 8;      // soporte sin señales (solo semáforo, farola…): menos probable
+    soportes.push({ id: p.id, lat: +lat.toFixed(7), lon: +lon.toFixed(7), distancia: +dist.toFixed(1), puntos: +puntos.toFixed(1),
+      soporte: p.poste_img_url ? String(p.poste_img_url).split('/').pop().replace(/\.png$/, '') : null,
+      grupoImg: grupo && tipos.length ? (/^https?:/.test(grupo) ? grupo : 'https://' + grupo) : null, senales: tipos,
+      alta: p.fecha_desde && !p.fecha_desde.startsWith('1900') ? p.fecha_desde.slice(0, 10) : null });
+  }
+  soportes.sort((a, b) => a.puntos - b.puntos);
+  const out = { centro: { lat: lat0, lon: lon0 }, rumbo, vista, radio: R, total: soportes.length, soportes: soportes.slice(0, 6), wms: INCA_WMS };
+  incaCache.set(clave, { cuando: Date.now(), r: out });
+  return out;
 }
 
 // ── Cola de proceso (un recorrido cada vez, en un proceso aparte) ──
@@ -341,7 +415,10 @@ async function manejar(req, res) {
   }
   // GET /api/recorridos/:id/inca/:sid  (inventario municipal alrededor de la señal)
   if (p[3] === 'inca' && okSid(p[4]) && p.length === 5 && req.method === 'GET') {
-    if (!config.inca) return enviar(res, 501, { error: 'INCA urbano sin configurar' });
+    if (config.inca === false) return enviar(res, 501, { error: 'INCA urbano desactivado' });
+    if (!fs.existsSync(path.join(RES, id, 'resultados.json'))) return enviar(res, 404, { error: 'sin resultados' });
+    try { const r = await incaDe(id, p[4]); return r ? enviar(res, 200, r) : enviar(res, 404, { error: 'no existe' }); }
+    catch (e) { return enviar(res, 502, { error: e.message }); }
   }
   // GET /api/recorridos/:id/gps
   if (p[3] === 'gps' && p.length === 4 && req.method === 'GET') {

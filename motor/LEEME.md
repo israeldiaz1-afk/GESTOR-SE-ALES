@@ -48,3 +48,10 @@ IGN (WMS público, sin clave) con el trayecto, la posición del vehículo y la d
 la que se ve la señal, un enlace a Google Maps y la revisión: es señal / no / repetida / código,
 estado Bien / Revisar / Mal y defectos (caída, girada, tapada, dañada, ilegible). Cada cambio se
 guarda por separado, así que se pueden tener varias fichas y la lista abiertas a la vez.
+
+La ficha consulta también INCA urbano (WFS público del inventario municipal,
+`wms.incaurbano.com/zaragoza677_wms`): busca los soportes a menos de 60 m del vehículo, rodea en
+su plano el que mejor encaja con la dirección en la que se ve la señal y muestra su id, tipo de
+soporte y las señales que lleva (tipos internos de INCA). Se puede elegir otro soporte o marcar
+«No está en INCA»; la elección se guarda en la revisión (`inca`). `"inca": false` en config.json
+lo desactiva.

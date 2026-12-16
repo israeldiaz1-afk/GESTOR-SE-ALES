@@ -33,6 +33,7 @@
   .opc button.on[data-r=ok], .opc button.on[data-e=bien] { background:var(--ok); border-color:var(--ok); color:#111; }
   .opc button.on[data-r=no], .opc button.on[data-e=mal] { background:var(--err); border-color:var(--err); color:#111; }
   .opc button.on[data-r=repe] { background:var(--dim); border-color:var(--dim); color:#111; }
+  .opc.inca button.on { background:#e6007e; border-color:#e6007e; color:#fff; }
   .opc button.on[data-r=codigo], .opc button.on[data-e=revisar] { background:var(--mid); border-color:var(--mid); color:#111; }
   .def label { display:flex; gap:8px; align-items:center; padding:5px 0; }
   .def input { width:18px; height:18px; }
@@ -146,10 +147,10 @@ function pintar() {
     ['Posición', pos ? `${pos.lat.toFixed(6)}, ${(pos.lng ?? pos.lon).toFixed(6)} <span class="dim">(del vehículo, aproximada${pos.acc ? ', ±' + Math.round(pos.acc) + ' m' : ''})</span>` : 'sin GPS'],
   ];
   $('datos').innerHTML = filas.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
-  pintarAerea();
-  pintarInca();
   marca = rev.senales[sid] ? Object.assign({}, rev.senales[sid]) : null;
   pintarRev();
+  pintarAerea();
+  pintarInca();
 }
 
 $('foto').onload = () => { $('fotoTxt').hidden = true; };
@@ -204,21 +205,67 @@ function pintarAerea() {
     <div class="dim" style="margin-top:6px">Punto rojo: vehículo (GPS, aproximado). Verde: trayecto. Línea amarilla discontinua: dirección aproximada en la que se ve la señal. ${rumbo == null ? 'Sin rumbo (vehículo parado o poco GPS). ' : ''}<a href="${gmaps}" target="_blank" rel="noopener">Abrir en Google Maps</a></div>`;
 }
 
-// ── INCA urbano: inventario municipal alrededor de la posición ──
+// ── INCA urbano: plano del inventario municipal con el soporte que mejor encaja rodeado ──
+let inca = null;
 async function pintarInca() {
   const box = $('inca');
+  inca = null;
   if (!s.gps) { box.textContent = 'Sin GPS: no se puede cruzar con el inventario.'; return; }
   box.textContent = 'Buscando en el inventario…';
   const pedida = sid;
   try {
     const j = await api(`recorridos/${encodeURIComponent(rid)}/inca/${encodeURIComponent(sid)}`);
     if (pedida !== sid) return;
-    box.innerHTML = j.html || esc(j.texto || '—');
+    inca = j;
+    dibujarInca();
   } catch (e) {
     if (pedida !== sid) return;
-    box.textContent = e.status === 501 ? 'Pendiente: el cruce con INCA urbano todavía no está configurado en el PC.' : 'No se ha podido consultar INCA urbano: ' + e.message;
+    box.textContent = e.status === 501 ? 'El cruce con INCA urbano está desactivado en el PC.' : 'No se ha podido consultar INCA urbano: ' + e.message;
   }
 }
+function dibujarInca() {
+  const box = $('inca'), j = inca;
+  const lat = j.centro.lat, lon = j.centro.lon, MED = 45, PX = 640;
+  const k = 1 / Math.cos(lat * Math.PI / 180), [cx, cy] = merc(lat, lon), half = MED * k;
+  const bbox = [cx - half, cy - half, cx + half, cy + half].map(v => v.toFixed(2)).join(',');
+  const capas = 'carto_entities,carto_lineas_cartografia,carto_textos_cartografia,horizontal_elementos,traffic_signs_soportes_hist_geoserver';
+  const wms = `${j.wms}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=${capas}&STYLES=&CRS=EPSG:3857&BBOX=${bbox}&WIDTH=${PX}&HEIGHT=${PX}&FORMAT=image/png&TRANSPARENT=false`;
+  const xy = (la, lo) => { const [x, y] = merc(la, lo); return [(x - (cx - half)) / (2 * half) * PX, ((cy + half) - y) / (2 * half) * PX]; };
+  const px = m => m / (2 * MED) * PX;
+  const elegido = marca && marca.inca != null ? marca.inca : (j.soportes[0] && j.soportes[0].id);
+  let svg = '';
+  if (j.vista != null) {
+    const d = j.vista * Math.PI / 180, L = px(40);
+    svg += `<line x1="320" y1="320" x2="${320 + Math.sin(d) * L}" y2="${320 - Math.cos(d) * L}" stroke="#d48a00" stroke-width="3" stroke-dasharray="10 7"/>`;
+  }
+  svg += `<circle cx="320" cy="320" r="7" fill="#ff6b6b" stroke="#fff" stroke-width="3"/>`;
+  for (const [i, so] of j.soportes.entries()) {
+    const [x, y] = xy(so.lat, so.lon), on = so.id === elegido;
+    svg += `<circle cx="${x}" cy="${y}" r="${on ? 26 : 16}" fill="none" stroke="${on ? '#e6007e' : '#555'}" stroke-width="${on ? 5 : 2}" ${on ? '' : 'stroke-dasharray="4 4"'}/>` +
+           `<text x="${x + (on ? 30 : 19)}" y="${y - (on ? 18 : 10)}" font-size="16" font-weight="700" fill="${on ? '#e6007e' : '#333'}" style="paint-order:stroke" stroke="#fff" stroke-width="4">${i + 1}</text>`;
+  }
+  const so = j.soportes.find(x => x.id === elegido);
+  const ficha = so ? `<dl class="datos" style="margin-top:8px">
+      <dt>Soporte INCA</dt><dd><b>${so.id}</b> · ${esc(so.soporte || '')}</dd>
+      <dt>Distancia</dt><dd>${so.distancia} m del vehículo</dd>
+      ${so.alta ? `<dt>Alta</dt><dd>${so.alta}</dd>` : ''}
+      <dt>Señales</dt><dd>${so.senales.length ? so.senales.map(x => `pos. ${x.posicion}: tipo INCA ${x.tipoInca}`).join(' · ') : '—'}</dd>
+    </dl>${so.grupoImg ? `<img src="${esc(so.grupoImg)}" alt="Señales del soporte en INCA" style="max-height:120px;background:#fff;border-radius:6px;margin-top:6px" onerror="this.remove()">` : ''}` : '';
+  const opciones = j.soportes.map((x, i) => `<button data-inca="${x.id}" class="${x.id === elegido ? 'on' : ''}">${i + 1} · ${x.distancia} m</button>`).join('');
+  box.className = '';
+  box.innerHTML = j.total === 0
+    ? `<div class="dim">No hay soportes inventariados a menos de ${j.radio} m: zona sin inventario o señal que no está en INCA.</div>`
+    : `<div class="aerea"><img alt="Plano INCA urbano" src="${wms}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'dim',style:'padding:12px',textContent:'No se ha podido cargar el plano de INCA urbano.'}))"><svg viewBox="0 0 ${PX} ${PX}">${svg}</svg></div>
+       <div class="dim" style="margin-top:6px">Rodeado en rosa: el soporte que mejor encaja con la posición y la dirección de la vista (aproximado). Si no es ese, elige otro o marca que no está:</div>
+       <div class="opc inca">${opciones}<button data-inca="0" class="${elegido === 0 ? 'on' : ''}">No está en INCA</button></div>${elegido === 0 ? '<div class="dim">Marcada como señal que no está en el inventario.</div>' : ficha}`;
+}
+$('inca').onclick = (ev) => {
+  const b = ev.target.closest('button[data-inca]'); if (!b || !inca) return;
+  const v = Number(b.dataset.inca);
+  if (!marca) marca = { r: 'ok', t: s.tVideo, motor: codigoMotor() };
+  marca.inca = marca.inca === v ? undefined : v;
+  pintarRev(); dibujarInca(); cambiado();
+};
 
 // ── Revisión ──
 $('defs').innerHTML = DEFECTOS.map(([k, t]) => `<label><input type="checkbox" value="${k}"> ${t}</label>`).join('');
