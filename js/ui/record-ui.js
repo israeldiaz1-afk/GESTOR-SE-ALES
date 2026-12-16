@@ -48,8 +48,8 @@ const RecordUI = (() => {
   }
 
   function _enterFullscreen() {
-    const standalone = window.matchMedia && matchMedia('(display-mode: standalone)').matches;
-    if (standalone || document.fullscreenElement || !document.documentElement.requestFullscreen) return Promise.resolve();
+    // También desde el icono de inicio: Chrome solo deja girar la pantalla en pantalla completa
+    if (document.fullscreenElement || !document.documentElement.requestFullscreen) return Promise.resolve();
     try { return document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch { return Promise.resolve(); }
   }
   // Algunos Chrome rechazan el bloqueo si llega justo al entrar en pantalla completa: se reintenta
