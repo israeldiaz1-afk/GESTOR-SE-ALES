@@ -4,8 +4,12 @@ const Camera = (() => {
   let _facingMode = 'environment';
   let _videoEl = null;
 
-  async function start(videoEl) {
+  // opts.uhd: pedir 4K (3840×2160) a 30 fps para grabar recorridos; si la cámara o el navegador
+  // no lo dan, se queda con la mayor resolución que ofrezcan (lo dice track.getSettings())
+  let _uhd = false;
+  async function start(videoEl, opts = {}) {
     _videoEl = videoEl;
+    _uhd = !!opts.uhd;
     await _startStream();
   }
 
@@ -19,8 +23,9 @@ const Camera = (() => {
     const constraints = {
       video: {
         facingMode: { ideal: _facingMode },
-        width:  { ideal: 1920 },
-        height: { ideal: 1080 },
+        width:  { ideal: _uhd ? 3840 : 1920 },
+        height: { ideal: _uhd ? 2160 : 1080 },
+        ...(_uhd ? { frameRate: { ideal: 30 } } : {}),
       },
       audio: false,
     };

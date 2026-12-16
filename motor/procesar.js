@@ -51,13 +51,15 @@ function fuente(videos) { return videos.length === 1 ? videos[0] : 'concat:' + v
 
 function sondear(src) {
   const out = execFileSync(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
-    'stream=width,height:stream_side_data=rotation:format=duration', '-of', 'json', src], { encoding: 'utf8' });
+    'stream=width,height,avg_frame_rate:stream_side_data=rotation:format=duration', '-of', 'json', src], { encoding: 'utf8' });
   const j = JSON.parse(out);
   const s = j.streams[0];
   let rot = 0;
   for (const sd of s.side_data_list || []) if (sd.rotation !== undefined) rot = Number(sd.rotation);
   const swap = Math.abs(rot) % 180 === 90;
-  return { W: swap ? s.height : s.width, H: swap ? s.width : s.height, dur: Number(j.format && j.format.duration) || 0, rot };
+  const [fn, fd] = String(s.avg_frame_rate || '30/1').split('/').map(Number);
+  const fps = fn && fd ? fn / fd : 30;
+  return { W: swap ? s.height : s.width, H: swap ? s.width : s.height, dur: Number(j.format && j.format.duration) || 0, rot, fps: fps > 1 && fps < 240 ? fps : 30 };
 }
 
 // Lee fotogramas RGBA de tamaño fijo de la salida de ffmpeg, uno a uno y con contrapresión
@@ -86,7 +88,7 @@ const fmt = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}
 // vez que se vio hasta un poco después) y se queda con el fotograma de mejor calidad: busca la señal
 // con el detector rápido solo en una zona alrededor de donde se espera, según su movimiento.
 async function refinarRecortes(senales, c) {
-  const { src, W, H, dur, env, SignTracker, FastDetector, RouteLog, gps, salida } = c;
+  const { src, W, H, dur, fps, env, SignTracker, FastDetector, RouteLog, gps, salida } = c;
   const size = W * H * 4;
   const full = env.createCanvas(W, H), fctx = full.getContext('2d');
   let mejoradas = 0;
@@ -103,25 +105,22 @@ async function refinarRecortes(senales, c) {
     if (b <= a) continue;
     const dtp = prev ? Math.max(0.03, (last.t - prev.t) / 1000) : 1;
     const v = prev ? { cx: (last.cx - prev.cx) / dtp, cy: (last.cy - prev.cy) / dtp, w: (last.w - prev.w) / dtp, h: (last.h - prev.h) / dtp } : { cx: 0, cy: 0, w: 0, h: 0 };
-    let buf;
-    try {
-      buf = await new Promise((res, rej) => {
-        const p = spawn(FFMPEG, ['-v', 'error', '-nostdin', '-ss', a.toFixed(3), '-i', src, '-t', (b - a).toFixed(3), '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
-        const parts = []; p.stdout.on('data', d => parts.push(d)); p.on('error', rej);
-        p.on('close', code => code ? rej(new Error('ffmpeg ' + code)) : res(Buffer.concat(parts)));
-      });
-    } catch (e) { c.log('warn', 'repaso ' + s.id + ': ' + e.message); continue; }
-    const n = Math.floor(buf.length / size);
+    // Los fotogramas llegan de uno en uno (en 4K cada uno ocupa 33 MB: no se guardan todos)
+    const p = spawn(FFMPEG, ['-v', 'error', '-nostdin', '-ss', a.toFixed(3), '-i', src, '-t', (b - a).toFixed(3), '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const leer = lectorFotogramas(p.stdout, size);
     let mejor = null;
-    for (let k = 0; k < n; k++) {
-      const tk = a + (k + 0.5) * (b - a) / n;
+    for (let k = 0; ; k++) {
+      let buf;
+      try { buf = await leer(); } catch (e) { c.log('warn', 'repaso ' + s.id + ': ' + e.message); break; }
+      if (!buf) break;
+      const tk = a + (k + 0.5) / fps;
       const d = Math.max(-0.3, Math.min(0.2, tk - tl));
       const pw = Math.max(0.004, last.w + v.w * d) * W, ph = Math.max(0.004, last.h + v.h * d) * H;
       const pcx = (last.cx + v.cx * d) * W, pcy = (last.cy + v.cy * d) * H;
       const esp = [pcx - pw / 2, pcy - ph / 2, pw, ph];
       const R = Math.round(Math.min(Math.min(W, H), Math.max(256, Math.max(pw, ph) * 4)));
       const rx = Math.round(Math.min(Math.max(0, pcx - R / 2), W - R)), ry = Math.round(Math.min(Math.max(0, pcy - R / 2), H - R));
-      fctx.putImageData(new env.ImageData(new Uint8ClampedArray(buf.buffer, buf.byteOffset + k * size, size), W, H), 0, 0);
+      fctx.putImageData(new env.ImageData(new Uint8ClampedArray(buf.buffer, buf.byteOffset, size), W, H), 0, 0);
       const zona = env.createCanvas(R, R);
       zona.getContext('2d').drawImage(full, rx, ry, R, R, 0, 0, R, R);
       let dets = [];
@@ -169,7 +168,7 @@ async function procesar(entrada, opts = {}) {
   const gdoc = rec.gpsFile ? JSON.parse(fs.readFileSync(rec.gpsFile, 'utf8')) : null;
   const gps = (gdoc && gdoc.gps) || [];
   const src = fuente(rec.videos);
-  const { W, H, dur } = sondear(src);
+  const { W, H, dur, fps } = sondear(src);
   const size = W * H * 4;
   console.log(`Recorrido ${rec.id}: ${rec.videos.length} archivo(s), ${W}×${H}, ${fmt(dur)}, GPS ${gps.length} puntos, ${env.threads} hilos`);
 
@@ -260,7 +259,7 @@ async function procesar(entrada, opts = {}) {
   if (opts.refinar !== false) {
     if (rec.videos.length === 1) {
       const r0 = Date.now();
-      refinadas = await refinarRecortes(senales, { src, W, H, dur, env, SignTracker, FastDetector: env.get('FastDetector'), RouteLog, gps, salida, log });
+      refinadas = await refinarRecortes(senales, { src, W, H, dur, fps, env, SignTracker, FastDetector: env.get('FastDetector'), RouteLog, gps, salida, log });
       refinarS = Math.round((Date.now() - r0) / 1000);
       console.log(`Recortes mejorados en ${refinadas} de ${senales.length} señales (${fmt(refinarS)})`);
     } else log('info', 'recorrido en varios archivos: sin repaso de fotogramas');

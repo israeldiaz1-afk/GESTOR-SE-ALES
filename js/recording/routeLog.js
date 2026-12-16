@@ -13,7 +13,10 @@ const RouteLog = (() => {
     'video/webm;codecs=vp8',
     'video/webm',
   ];
-  const BITRATE = 8000000;        // 8 Mbps: unos 3,6 GB por hora
+  const BITRATE = 8000000;        // 8 Mbps en 1080p: unos 3,6 GB por hora
+  const BITRATE_UHD = 30000000;   // 30 Mbps en 4K: unos 13,5 GB por hora (misma calidad por píxel, aprox.)
+  // Bitrate según la resolución que da de verdad la cámara
+  function bitrateFor(w, h) { return (w || 0) * (h || 0) >= 3840 * 2160 * 0.8 ? BITRATE_UHD : BITRATE; }
   const KEYFRAME_MS = 1000;      // un fotograma clave por segundo
   const SEGMENT_S = 30;           // el vídeo se guarda en trozos de 30 s (sobreviven a un cierre)
   const MIN_FREE = 300 * 1e6;     // por debajo de 300 MB libres se para la grabación
@@ -244,6 +247,6 @@ const RouteLog = (() => {
   function isDoubtful(vecesVista, etiquetaModelo) { return !etiquetaModelo && (vecesVista || 0) <= DUDOSA_MAX_VISTAS; }
 
   return { lightFeatures, isLight, fixedInImage, tooWide, isDoubtful, GPS_OFFSET_S, tileLayout, tileGrid, mergeDetections, positionAt,
-           MIMES, BITRATE, KEYFRAME_MS, SEGMENT_S, MIN_FREE, pickMime, extFor, routeId, gpsSample, summarize,
+           MIMES, BITRATE, BITRATE_UHD, bitrateFor, KEYFRAME_MS, SEGMENT_S, MIN_FREE, pickMime, extFor, routeId, gpsSample, summarize,
            formatDuration, formatBytes, minutesLeft, segmentName, isSegment };
 })();

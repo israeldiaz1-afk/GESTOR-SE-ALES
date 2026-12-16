@@ -37,7 +37,7 @@ const SignTracker = (() => {
   const GATE_MAX = 0.4;       // tope de la puerta (fracción de la imagen)
   const SIZE_RATIO = 2.5;     // el lado no puede crecer ni encoger más que esto entre apariciones
   const HIST_N = 4;           // apariciones recientes para estimar la velocidad
-  const MAX_CROP_SIDE = 384;  // lado mayor máximo del recorte guardado (px)
+  const MAX_CROP_SIDE = 640;  // lado mayor máximo del recorte guardado (px); en 4K las señales cercanas pasan de 384
   const CROP_MARGIN = 0.15;   // margen por cada lado respecto al bbox
   const ID_WIN = 640;         // lado de la ventana a resolución nativa para identificar (entrada del modelo de 55 clases)
 

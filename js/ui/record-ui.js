@@ -17,7 +17,7 @@ const RecordUI = (() => {
     Screens.show('record');
     _setIdle();
     try {
-      await Camera.start($('record-feed'));
+      await Camera.start($('record-feed'), { uhd: true });
       _stream = $('record-feed').srcObject;
     } catch (e) {
       Toast.show(e.message, 'error');
@@ -65,10 +65,20 @@ const RecordUI = (() => {
     }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
   }
 
+  // Resolución y bitrate que se van a usar (según lo que da la cámara)
+  function _quality() {
+    const st = (_stream && _stream.getVideoTracks()[0]?.getSettings()) || {};
+    const w = st.width || 0, h = st.height || 0;
+    const lado = Math.min(w, h);
+    const nombre = lado >= 2000 ? '4K' : lado >= 1000 ? '1080p' : lado ? `${lado}p` : '';
+    return { w, h, fps: st.frameRate || null, bps: RouteLog.bitrateFor(w, h), nombre };
+  }
+
   async function _showSpace() {
     const { free } = await RouteStore.freeSpace();
+    const q = _quality();
     _setTxt('record-space', free
-      ? `Espacio libre: ${RouteLog.formatBytes(free)} · unos ${RouteLog.minutesLeft(free)} min de grabación`
+      ? `${q.nombre ? `Graba en ${q.nombre} (${q.w}×${q.h}${q.fps ? ', ' + Math.round(q.fps) + ' fps' : ''}) · ` : ''}Espacio libre: ${RouteLog.formatBytes(free)} · unos ${RouteLog.minutesLeft(free, q.bps)} min de grabación`
       : '');
   }
 
@@ -94,10 +104,11 @@ const RecordUI = (() => {
     if (free && free < RouteLog.MIN_FREE) { Toast.show('No queda espacio para grabar. Borra recorridos antiguos.', 'error', 4000); return; }
 
     const st = _stream.getVideoTracks()[0]?.getSettings() || {};
+    const bps = RouteLog.bitrateFor(st.width, st.height);
     const now = new Date();
     _meta = {
       id: RouteLog.routeId(now), inicio: now.getTime(), estado: 'grabando',
-      mime, bitrate: RouteLog.BITRATE, ancho: st.width || null, alto: st.height || null,
+      mime, bitrate: bps, ancho: st.width || null, alto: st.height || null,
       fpsCamara: st.frameRate || null, claveMs: RouteLog.KEYFRAME_MS, version: APP_CONFIG.version,
     };
     _gps = []; _eventos = []; _chunks = 0; _t0 = 0; _tick = 0;
@@ -105,7 +116,7 @@ const RecordUI = (() => {
       _writer = await RouteStore.create(_meta);
       // Fotograma clave cada segundo: sin él, Chrome retiene el MP4 en memoria hasta el siguiente
       // clave y los trozos no llegan cada segundo. También abarata buscar en el vídeo después.
-      _rec = new MediaRecorder(_stream, { mimeType: mime, videoBitsPerSecond: RouteLog.BITRATE,
+      _rec = new MediaRecorder(_stream, { mimeType: mime, videoBitsPerSecond: bps,
                                           videoKeyFrameIntervalDuration: RouteLog.KEYFRAME_MS });
     } catch (e) {
       Toast.show(`No se pudo empezar a grabar: ${e.message}`, 'error', 4000);
@@ -208,7 +219,7 @@ const RecordUI = (() => {
     if (!list) return;
     if (!RouteStore.available()) { list.innerHTML = '<p class="empty-state">Este navegador no tiene almacenamiento OPFS.</p>'; return; }
     const { free } = await RouteStore.freeSpace();
-    _setTxt('routes-space', free ? `Espacio libre: ${RouteLog.formatBytes(free)} (unos ${RouteLog.minutesLeft(free)} min de grabación)` : '');
+    _setTxt('routes-space', free ? `Espacio libre: ${RouteLog.formatBytes(free)} (unos ${RouteLog.minutesLeft(free, RouteLog.BITRATE_UHD)} min en 4K)` : '');
     let rows = [];
     try { rows = await RouteStore.list(_meta && recording() ? _meta.id : null); }
     catch (e) { list.innerHTML = `<p class="empty-state">Error leyendo recorridos: ${escapeHtml(e.message)}</p>`; return; }

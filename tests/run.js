@@ -156,7 +156,7 @@ test('una detección por track y frame (dos detecciones solapadas → 2 tracks)'
   assert.strictEqual(SignTracker.getActiveCount(), 2);
 });
 
-test('bbox en coordenadas completas, sourceW/H y recorte con margen 15 % (máx. 384 px)', () => {
+test('bbox en coordenadas completas, sourceW/H y recorte con margen 15 % (máx. 640 px)', () => {
   SignTracker.reset();
   // bbox 40×40 en 480 px → 160×160 en 1920 px; con margen 208×208
   const d = { bbox: [100, 100, 40, 40], score: 0.9 };
@@ -171,12 +171,12 @@ test('bbox en coordenadas completas, sourceW/H y recorte con margen 15 % (máx. 
   assert.strictEqual(s.idWin.width, 640);
   assert.strictEqual(s.idWin.height, 640);
   assert.deepStrictEqual(Array.from(s.idBox), [240, 240, 160, 160]);
-  // bbox grande: lado mayor limitado a 384 conservando proporción
+  // bbox grande: lado mayor limitado a 640 conservando proporción
   SignTracker.reset();
   const big = { bbox: [100, 50, 200, 100], score: 0.9 };
   for (let i = 0; i < 3; i++) feed([big], i * 100);
   const c = SignTracker.getBestSigns()[0].crop;
-  assert.strictEqual(Math.max(c.width, c.height), 384);
+  assert.strictEqual(Math.max(c.width, c.height), 640);
   assert.ok(Math.abs(c.width / c.height - (800 * 1.3) / (400 * 1.3)) < 0.02);
 });
 
