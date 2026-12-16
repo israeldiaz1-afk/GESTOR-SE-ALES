@@ -150,7 +150,7 @@ async function fotogramaDe(id, sid) {
   const s = (res.senales || []).find(x => String(x.id) === sid) || (res.descartadasFijas || []).find(x => String(x.id) === sid);
   if (!s) return null;
   const dir = path.join(RES, id, 'fotogramas');
-  const f = path.join(dir, `${sid}_${Math.round(s.tVideo * 100)}b.jpg`);   // «b»: con el desfase de la rejilla corregido
+  const f = path.join(dir, `${sid}_${Math.round(s.tVideo * 100)}c.jpg`);   // «c»: mismo fotograma que el análisis (rejilla y último del hueco)
   if (fs.existsSync(f)) return f;
   if (fotoEnCurso.has(f)) return fotoEnCurso.get(f);
   const p = turnoFoto(async () => {
@@ -160,7 +160,10 @@ async function fotogramaDe(id, sid) {
     // del archivo (salvo los recortes del repaso, que ya iban con «-ss»)
     let t = s.tVideo;
     if (!res.tiempoReal && !s.recorteMejorado) t += desfaseRejilla(sondear(src), (res.stats && res.stats.pasoS) || 0.125);
-    return fotograma(src, t, s.bbox, f, { W: res.video && res.video.ancho, H: res.video && res.video.alto });
+    // Hueco de la rejilla del análisis; los recortes del repaso salen de un fotograma concreto a ritmo completo
+    const paso = (res.stats && res.stats.pasoS) || 0.125;
+    const ventana = s.recorteMejorado ? 1 / 30 : paso;
+    return fotograma(src, t, s.bbox, f, { W: res.video && res.video.ancho, H: res.video && res.video.alto, ventana });
   }).finally(() => fotoEnCurso.delete(f));
   fotoEnCurso.set(f, p);
   return p;

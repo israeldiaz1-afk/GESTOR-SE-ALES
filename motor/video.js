@@ -48,10 +48,10 @@ function sondear(src) {
 // inicio del archivo). En los MP4 del móvil el vídeo empieza unas décimas después que el audio.
 function desfaseRejilla(info, paso) { return Math.round((info.vStart || 0) / paso) * paso - (info.fStart || 0); }
 
-// Fotograma del segundo t con la caja [x, y, w, h] (en píxeles del vídeo ya girado) recuadrada,
+// Fotograma del segundo t (el mismo que vio el análisis) con la caja [x, y, w, h] (en píxeles del vídeo ya girado) recuadrada,
 // reducido a 1920 px de ancho como mucho, en JPEG. El recuadro deja un margen alrededor de la caja
 // para no tapar la señal.
-function fotograma(src, t, bbox, destino, { W, H } = {}) {
+function fotograma(src, t, bbox, destino, { W, H, ventana = 0.125 } = {}) {
   return new Promise((resolve, reject) => {
     const filtros = [];
     if (bbox && bbox.length === 4 && W && H) {
@@ -63,8 +63,12 @@ function fotograma(src, t, bbox, destino, { W, H } = {}) {
     }
     filtros.push("scale='min(1920,iw)':-2");
     const tmp = destino + '.tmp.jpg';
-    const p = spawn(FFMPEG, ['-v', 'error', '-nostdin', '-y', '-ss', Math.max(0, t).toFixed(3), '-i', src, '-frames:v', '1',
-                             '-vf', filtros.join(','), '-q:v', '3', tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+    // «fps=N» entrega, de cada hueco de la rejilla [t − paso/2, t + paso/2), el ÚLTIMO fotograma de
+    // cámara (en vídeo de frecuencia variable no es el más cercano a t). Se hace lo mismo: se
+    // decodifica ese hueco y, con -update, el JPEG se queda con el último fotograma.
+    const a = Math.max(0, t - ventana / 2);
+    const p = spawn(FFMPEG, ['-v', 'error', '-nostdin', '-y', '-ss', a.toFixed(4), '-i', src, '-t', (t + ventana / 2 - a).toFixed(4),
+                             '-vf', filtros.join(','), '-fps_mode', 'passthrough', '-update', '1', '-q:v', '3', tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
     let err = '';
     p.stderr.on('data', d => { err = (err + d).slice(-2000); });
     p.on('error', reject);
