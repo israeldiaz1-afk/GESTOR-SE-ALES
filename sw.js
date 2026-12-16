@@ -1,5 +1,5 @@
 'use strict';
-const CACHE = 'roadsign-v2.13.6';
+const CACHE = 'roadsign-v2.13.7';
 // Caché aparte para modelos y runtime ONNX (grandes): cache-first, se llenan al pedirlos
 const MODELS_CACHE = 'roadsign-models-v1';
 // Modelos, etiquetas y motor ONNX: se descargan en la instalación para que la IA

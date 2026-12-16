@@ -437,6 +437,8 @@ const SignTracker = (() => {
       gps: t.gps,
       ts: t.firstSeen,
       bestT: t.bestT,
+      lastSeen: t.lastSeen,
+      lastHist: t.hist.slice(-2).map(h => Object.assign({}, h)),   // últimas posiciones (normalizadas)
     };
   }
 
@@ -471,5 +473,10 @@ const SignTracker = (() => {
   // Libera las ventanas de identificación (tras identificar ya no hacen falta)
   function releaseWindows() { for (const t of _tracks) { t.idWin = null; t.extraWins = null; } _pool.length = 0; }
 
-  return { reset, update, pruneStale, getBestSigns, takeClosed, pruneClosed, getActiveCount, setMinSize, setMinHits, setIdVotes, releaseWindows };
+  // Para el motor del PC: puntuar una detección y sacar su recorte con las mismas reglas
+  const qualityOf = (det, canvas) => _computeQuality(det, canvas, canvas.width, canvas.height);
+  const cropOf = (canvas, bboxFull) => _extractCrop(canvas, bboxFull, canvas.width, canvas.height);
+
+  return { reset, update, pruneStale, getBestSigns, takeClosed, pruneClosed, getActiveCount, setMinSize, setMinHits, setIdVotes, releaseWindows,
+           qualityOf, cropOf };
 })();

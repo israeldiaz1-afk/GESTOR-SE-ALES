@@ -9,7 +9,7 @@
    Salida (por defecto <recorrido>_resultado/): resultados.json y recortes/<id>.jpg.
    Hace lo mismo que «Procesar» en el móvil (mismos scripts de js/): ffmpeg decodifica el vídeo
    a 8 fotogramas por segundo, el detector rápido mira el fotograma en teselas, el seguimiento
-   agrupa cada señal, se descartan las luces encendidas, se identifica con la ventana de 640
+   agrupa cada señal, se marcan las posibles luces encendidas, se identifica con la ventana de 640
    y se sitúa con el GPS del vehículo (posición aproximada). */
 const fs = require('fs');
 const path = require('path');
@@ -82,6 +82,78 @@ function lectorFotogramas(stream, size) {
 
 const fmt = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
+// Repasa a ritmo completo de vídeo el último tramo de cada señal (desde un poco antes de la última
+// vez que se vio hasta un poco después) y se queda con el fotograma de mejor calidad: busca la señal
+// con el detector rápido solo en una zona alrededor de donde se espera, según su movimiento.
+async function refinarRecortes(senales, c) {
+  const { src, W, H, dur, env, SignTracker, FastDetector, RouteLog, gps, salida } = c;
+  const size = W * H * 4;
+  const full = env.createCanvas(W, H), fctx = full.getContext('2d');
+  let mejoradas = 0;
+  const iou = (a, b) => {
+    const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]), x2 = Math.min(a[0] + a[2], b[0] + b[2]), y2 = Math.min(a[1] + a[3], b[1] + b[3]);
+    const i = Math.max(0, x2 - x1) * Math.max(0, y2 - y1); return i / (a[2] * a[3] + b[2] * b[3] - i || 1);
+  };
+  for (const s of senales) {
+    const h = s._ref && s._ref.hist;
+    if (!h || !h.length) continue;
+    const last = h[h.length - 1], prev = h.length > 1 ? h[h.length - 2] : null;
+    const tl = last.t / 1000;
+    const a = Math.max(0, tl - 0.3), b = Math.min(dur || tl + 0.15, tl + 0.15);
+    if (b <= a) continue;
+    const dtp = prev ? Math.max(0.03, (last.t - prev.t) / 1000) : 1;
+    const v = prev ? { cx: (last.cx - prev.cx) / dtp, cy: (last.cy - prev.cy) / dtp, w: (last.w - prev.w) / dtp, h: (last.h - prev.h) / dtp } : { cx: 0, cy: 0, w: 0, h: 0 };
+    let buf;
+    try {
+      buf = await new Promise((res, rej) => {
+        const p = spawn(FFMPEG, ['-v', 'error', '-nostdin', '-ss', a.toFixed(3), '-i', src, '-t', (b - a).toFixed(3), '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+        const parts = []; p.stdout.on('data', d => parts.push(d)); p.on('error', rej);
+        p.on('close', code => code ? rej(new Error('ffmpeg ' + code)) : res(Buffer.concat(parts)));
+      });
+    } catch (e) { c.log('warn', 'repaso ' + s.id + ': ' + e.message); continue; }
+    const n = Math.floor(buf.length / size);
+    let mejor = null;
+    for (let k = 0; k < n; k++) {
+      const tk = a + (k + 0.5) * (b - a) / n;
+      const d = Math.max(-0.3, Math.min(0.2, tk - tl));
+      const pw = Math.max(0.004, last.w + v.w * d) * W, ph = Math.max(0.004, last.h + v.h * d) * H;
+      const pcx = (last.cx + v.cx * d) * W, pcy = (last.cy + v.cy * d) * H;
+      const esp = [pcx - pw / 2, pcy - ph / 2, pw, ph];
+      const R = Math.round(Math.min(Math.min(W, H), Math.max(256, Math.max(pw, ph) * 4)));
+      const rx = Math.round(Math.min(Math.max(0, pcx - R / 2), W - R)), ry = Math.round(Math.min(Math.max(0, pcy - R / 2), H - R));
+      fctx.putImageData(new env.ImageData(new Uint8ClampedArray(buf.buffer, buf.byteOffset + k * size, size), W, H), 0, 0);
+      const zona = env.createCanvas(R, R);
+      zona.getContext('2d').drawImage(full, rx, ry, R, R, 0, 0, R, R);
+      let dets = [];
+      try { dets = await FastDetector.detect(zona); } catch { continue; }
+      // La misma señal: solapa bien con la caja esperada y tiene un tamaño parecido (si no, puede
+      // ser otra señal del mismo poste o de al lado)
+      let elegida = null, mejorIou = 0.25;
+      for (const dd of dets) {
+        const bb = [dd.bbox[0] + rx, dd.bbox[1] + ry, dd.bbox[2], dd.bbox[3]];
+        const lado = Math.sqrt((bb[2] * bb[3]) / (pw * ph));
+        const crece = Math.sqrt((bb[2] * bb[3]) / (last.w * W * last.h * H));
+        if (lado > 1.6 || lado < 0.6 || crece > 2.2) continue;
+        const o = iou(bb, esp);
+        if (o > mejorIou) { mejorIou = o; elegida = { bbox: bb, score: dd.score }; }
+      }
+      if (!elegida) continue;
+      const q = SignTracker.qualityOf(elegida, full);
+      if (q > (mejor ? mejor.q : s._ref.q)) {
+        mejor = { q, t: tk, bbox: elegida.bbox, crop: SignTracker.cropOf(full, elegida.bbox) };
+      }
+    }
+    if (mejor) {
+      try { fs.writeFileSync(path.join(salida, s.recorte), await mejor.crop.encode('jpeg', 92)); } catch (e) { c.log('warn', 'recorte ' + s.id + ': ' + e.message); continue; }
+      s.bbox = mejor.bbox.map(Math.round); s.calidad = +mejor.q.toFixed(3); s.tVideo = +mejor.t.toFixed(2);
+      s.gps = RouteLog.positionAt(gps || [], mejor.t); s.recorteMejorado = true;
+      mejoradas++;
+    }
+    if (global.gc) global.gc();
+  }
+  return mejoradas;
+}
+
 async function procesar(entrada, opts = {}) {
   const paso = Number(opts.paso) || 0.125;
   const rec = localizar(entrada);
@@ -107,7 +179,7 @@ async function procesar(entrada, opts = {}) {
   const an = RouteProcessor.createAnalyser(W, H, { fine: fina });
   // Cada señal se identifica y se guarda en cuanto sale de la imagen: la memoria no crece con la duración
   fs.mkdirSync(path.join(salida, 'recortes'), { recursive: true });
-  const senales = [], luces = [];
+  const senales = [];
   const closer = RouteProcessor.createCloser(gps, async (s) => {
     const crop = `recortes/${s.id}.jpg`;
     try { fs.writeFileSync(path.join(salida, crop), await s.crop.encode('jpeg', 92)); } catch (e) { log('warn', 'recorte ' + s.id + ': ' + e.message); }
@@ -119,15 +191,23 @@ async function procesar(entrada, opts = {}) {
       identificada: s.pendingId === false, revisar: !!s.revisar || s.pendingId !== false,
       tVideo: +Number(s.tVideo).toFixed(2), vecesVista: s.timesDetected, calidad: +Number(s.qualityScore || 0).toFixed(3),
       bbox: (s.bbox || []).map(Math.round), gps: s.gps, recorte: crop, votos: s.votos || undefined,
+      _ref: { q: s.qualityScore || 0, hist: s.lastHist || [] },
     });
   }, async (s) => {
-    // Descartadas como luz: se guardan aparte para poder comprobar que lo eran
-    const crop = `recortes/luz_${s.id}.jpg`;
-    try { fs.writeFileSync(path.join(salida, crop), await s.crop.encode('jpeg', 85)); } catch (e) { log('warn', 'recorte luz ' + s.id + ': ' + e.message); }
-    s.crop = null;
+    // Parece una luz encendida (semáforo, piloto): no se descarta, porque a veces es una señal al
+    // sol (una R-308 con el aro rojo brillante). Se queda marcada para revisarla; sin identificar.
+    const crop = `recortes/${s.id}.jpg`;
+    try { fs.writeFileSync(path.join(salida, crop), await s.crop.encode('jpeg', 92)); } catch (e) { log('warn', 'recorte ' + s.id + ': ' + e.message); }
+    s.crop = null; s.idWin = null; s.idWins = null;
     const f = s.lightFeatures || {};
-    luces.push({ id: s.id, tVideo: +Number(s.tVideo).toFixed(2), vecesVista: s.timesDetected, bbox: (s.bbox || []).map(Math.round), recorte: crop,
-                 rojo: +(f.red || 0).toFixed(3), verde: +(f.green || 0).toFixed(3), blanco: +(f.white || 0).toFixed(3), azul: +(f.blue || 0).toFixed(3) });
+    senales.push({
+      id: s.id, codigo: null, valor: null, etiqueta: null, categoria: null, etiquetaModelo: null, confianzaId: null,
+      identificada: false, revisar: true, posibleLuz: true,
+      luz: { rojo: +(f.red || 0).toFixed(3), verde: +(f.green || 0).toFixed(3), blanco: +(f.white || 0).toFixed(3), azul: +(f.blue || 0).toFixed(3) },
+      tVideo: +Number(s.tVideo).toFixed(2), vecesVista: s.timesDetected, calidad: +Number(s.qualityScore || 0).toFixed(3),
+      bbox: (s.bbox || []).map(Math.round), gps: RouteLog.positionAt(gps || [], s.tVideo), recorte: crop,
+      _ref: { q: s.qualityScore || 0, hist: s.lastHist || [] },
+    });
   });
   const posibles = () => closer.stats.signs + SignTracker.getActiveCount();
   const ff = spawn(FFMPEG, ['-v', 'error', '-nostdin', '-i', src, '-vf', `fps=${1 / paso}`, '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
@@ -165,6 +245,18 @@ async function procesar(entrada, opts = {}) {
   await closer.closeTracks(Infinity);
   const fin = { stats: { lights: closer.stats.lights, idS: closer.stats.idMs / 1000 } };
   senales.sort((a, b) => a.tVideo - b.tVideo);
+  // Mejor fotograma: se repasan TODOS los fotogramas del vídeo en el último tramo de cada señal
+  // (cuando está más cerca), no solo los analizados, y se cambia el recorte si sale uno mejor
+  let refinadas = 0, refinarS = 0;
+  if (opts.refinar !== false) {
+    if (rec.videos.length === 1) {
+      const r0 = Date.now();
+      refinadas = await refinarRecortes(senales, { src, W, H, dur, env, SignTracker, FastDetector: env.get('FastDetector'), RouteLog, gps, salida, log });
+      refinarS = Math.round((Date.now() - r0) / 1000);
+      console.log(`Recortes mejorados en ${refinadas} de ${senales.length} señales (${fmt(refinarS)})`);
+    } else log('info', 'recorrido en varios archivos: sin repaso de fotogramas');
+  }
+  for (const s of senales) delete s._ref;
   // Fuera lo que está fijo en la imagen (capó, salpicadero, reflejos): se repite en el mismo sitio todo el
   // recorrido, o es una caja de más de media imagen de ancho
   const fijas = new Set(RouteLog.fixedInImage(senales.map(s => ({ id: s.id, bbox: s.bbox, t: s.tVideo, conCodigo: !!s.codigo }))));
@@ -172,7 +264,7 @@ async function procesar(entrada, opts = {}) {
   const descartadasFijas = senales.filter(s => fijas.has(s.id)).map(s => ({ id: s.id, tVideo: s.tVideo, bbox: s.bbox, recorte: s.recorte }));
   if (fijas.size) { for (let i = senales.length - 1; i >= 0; i--) if (fijas.has(senales[i].id)) senales.splice(i, 1); log('info', `${fijas.size} cajas fijas en la imagen descartadas`); }
   // Dudosas: vistas muy pocas veces y sin etiqueta del modelo. Se quedan, marcadas para revisarlas primero
-  for (const s of senales) s.dudosa = RouteLog.isDoubtful(s.vecesVista, s.etiquetaModelo);
+  for (const s of senales) s.dudosa = !s.posibleLuz && RouteLog.isDoubtful(s.vecesVista, s.etiquetaModelo);
   const dudosas = senales.filter(s => s.dudosa).length;
   const resultado = {
     version: 1, motor: 'pc', appVersion: APP_CONFIG && APP_CONFIG.version, recorrido: rec.id,
@@ -180,21 +272,21 @@ async function procesar(entrada, opts = {}) {
     nota: 'gps = posición aproximada del vehículo en el mejor fotograma, no de la señal',
     video: { archivos: rec.videos.map(v => path.basename(v)), ancho: W, alto: H, duracion: dur },
     stats: { analisis: an.samples, pasoS: paso, msPorAnalisis: Math.round(an.msPerSample()), analisisS: Math.round(analisisS),
-             identificacionS: Math.round(fin.stats.idS), lucesDescartadas: fin.stats.lights, fijasDescartadas: descartadasFijas.length, dudosas, senales: senales.length,
+             identificacionS: Math.round(fin.stats.idS), posiblesLuces: senales.filter(s => s.posibleLuz).length, fijasDescartadas: descartadasFijas.length, dudosas, recortesMejorados: refinadas, repasoS: refinarS, senales: senales.length,
              hilos: env.threads, teselas: an.tiles.length, teselaFina: fina || null, votos },
     senales,
     descartadasFijas,
-    descartadasLuces: luces.sort((a, b) => a.tVideo - b.tVideo),
   };
   fs.writeFileSync(path.join(salida, 'resultados.json'), JSON.stringify(resultado, null, 1));
-  if (opts.json) console.log(JSON.stringify({ fin: true, senales: senales.length, conCodigo: senales.filter(s => s.identificada).length, luces: fin.stats.lights, fijas: descartadasFijas.length, dudosas }));
-  console.log(`Hecho en ${fmt((Date.now() - t0) / 1000)}: ${senales.length} señales (${fin.stats.lights} luces descartadas), ${senales.filter(s => s.identificada).length} con código. Resultado en ${salida}`);
+  if (opts.json) console.log(JSON.stringify({ fin: true, senales: senales.length, conCodigo: senales.filter(s => s.identificada).length, luces: senales.filter(s => s.posibleLuz).length, fijas: descartadasFijas.length, dudosas }));
+  console.log(`Hecho en ${fmt((Date.now() - t0) / 1000)}: ${senales.length} señales (${senales.filter(s => s.posibleLuz).length} posibles luces marcadas), ${senales.filter(s => s.identificada).length} con código. Resultado en ${salida}`);
   return resultado;
 }
 
 if (require.main === module) {
   const a = args(process.argv.slice(2));
-  if (!a._[0]) { console.log('Uso: node procesar.js <vídeo o carpeta del recorrido> [--salida carpeta] [--paso 0.125] [--fina 540] [--votos 3] [--hilos N]'); process.exit(1); }
+  if (!a._[0]) { console.log('Uso: node procesar.js <vídeo o carpeta del recorrido> [--salida carpeta] [--paso 0.125] [--fina 540] [--votos 3] [--hilos N] [--sin-repaso]'); process.exit(1); }
+  if (a['sin-repaso']) a.refinar = false;
   procesar(a._[0], a).catch(e => { console.error('Error:', e.message); process.exit(1); });
 }
 
