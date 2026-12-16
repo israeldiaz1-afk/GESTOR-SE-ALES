@@ -497,6 +497,15 @@ test('fixedInImage: la caja del capó repetida todo el recorrido se descarta; se
   ];
   assert.strictEqual(JSON.stringify(RouteLog.fixedInImage(items).sort()), '["a","b","c","d"]');
 });
+test('nearFixed: caja sin etiqueta en la zona del salpicadero fuera; señal con etiqueta o lejos, no', () => {
+  const fijas = [[130, 1740, 275, 180], [140, 1735, 270, 185]];
+  const items = [
+    { id: 'a', bbox: [160, 1700, 300, 200], conCodigo: false },   // movida pero solapa
+    { id: 'b', bbox: [150, 1745, 260, 175], conCodigo: true },    // con etiqueta: se queda
+    { id: 'c', bbox: [700, 900, 60, 60], conCodigo: false },      // lejos
+  ];
+  assert.strictEqual(JSON.stringify(RouteLog.nearFixed(items, fijas)), '["a"]');
+});
 test('tooWide e isDoubtful: salpicadero fuera; vista 3 veces sin etiqueta = dudosa', () => {
   assert.ok(RouteLog.tooWide([-1, 1439, 963, 481], 1080));
   assert.ok(!RouteLog.tooWide([0, 564, 128, 166], 1080));

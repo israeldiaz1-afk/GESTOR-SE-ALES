@@ -238,6 +238,25 @@ const RouteLog = (() => {
     return fuera;
   }
 
+  /* Cajas sin código ni etiqueta que caen donde ya se encontraron cajas fijas (el salpicadero
+     se mueve algo con los baches o cambia de tamaño y no siempre forma grupo por sí sola).
+     Devuelve los id de items que solapan (IoU ≥ iou, o ≥ 60 % de su área dentro) con alguna fija. */
+  function nearFixed(items, fijas, { iou = 0.3, dentro = 0.6, minArea = 2000 } = {}) {
+    const fuera = [];
+    for (const it of items) {
+      if (it.conCodigo || !it.bbox || it.bbox[2] * it.bbox[3] < minArea) continue;
+      const a = it.bbox;
+      for (const f of fijas) {
+        const x1 = Math.max(a[0], f[0]), y1 = Math.max(a[1], f[1]);
+        const x2 = Math.min(a[0] + a[2], f[0] + f[2]), y2 = Math.min(a[1] + a[3], f[1] + f[3]);
+        const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+        const u = a[2] * a[3] + f[2] * f[3] - inter;
+        if ((u > 0 && inter / u >= iou) || inter / (a[2] * a[3]) >= dentro) { fuera.push(it.id); break; }
+      }
+    }
+    return fuera;
+  }
+
   // Caja de más de media imagen de ancho: es el salpicadero o el capó, no una señal
   function tooWide(bbox, W, frac = 0.5) { return !!bbox && bbox[2] > frac * W; }
 
@@ -246,7 +265,7 @@ const RouteLog = (() => {
   const DUDOSA_MAX_VISTAS = 3;
   function isDoubtful(vecesVista, etiquetaModelo) { return !etiquetaModelo && (vecesVista || 0) <= DUDOSA_MAX_VISTAS; }
 
-  return { lightFeatures, isLight, fixedInImage, tooWide, isDoubtful, GPS_OFFSET_S, tileLayout, tileGrid, mergeDetections, positionAt,
+  return { lightFeatures, isLight, fixedInImage, nearFixed, tooWide, isDoubtful, GPS_OFFSET_S, tileLayout, tileGrid, mergeDetections, positionAt,
            MIMES, BITRATE, BITRATE_UHD, bitrateFor, KEYFRAME_MS, SEGMENT_S, MIN_FREE, pickMime, extFor, routeId, gpsSample, summarize,
            formatDuration, formatBytes, minutesLeft, segmentName, isSegment };
 })();
