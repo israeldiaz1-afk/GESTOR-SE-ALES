@@ -20,10 +20,11 @@ const RecordUI = (() => {
     document.body.classList.add('rec-open');
     Screens.show('record');
     _setIdle();
-    await _lockLandscape(fs);
     try {
+      // Primero la cámara y después el giro: si se gira antes, en el A56 la cámara no arranca
       await Camera.start($('record-feed'), { uhd: true });
       _stream = $('record-feed').srcObject;
+      if (await _lockLandscape(fs)) await _checkCamera();
     } catch (e) {
       Toast.show(e.message, 'error');
       document.body.classList.remove('rec-open'); _unlockOrientation();
@@ -52,6 +53,19 @@ const RecordUI = (() => {
     if (document.fullscreenElement || !document.documentElement.requestFullscreen) return Promise.resolve();
     try { return document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch { return Promise.resolve(); }
   }
+  // Tras girar, si la imagen se ha quedado en negro (pista parada o sin tamaño), se vuelve a abrir la cámara
+  async function _checkCamera() {
+    const v = $('record-feed');
+    for (let i = 0; i < 15; i++) {
+      await new Promise(r => setTimeout(r, 200));
+      const tr = _stream && _stream.getVideoTracks()[0];
+      if (v.videoWidth > 0 && tr && tr.readyState === 'live' && !v.paused) return;
+    }
+    Logger.warn('Cámara en negro tras girar: se reinicia');
+    await Camera.start(v, { uhd: true });
+    _stream = v.srcObject;
+  }
+
   // Algunos Chrome rechazan el bloqueo si llega justo al entrar en pantalla completa: se reintenta
   async function _lockLandscape(fs) {
     try { await fs; } catch {}
@@ -229,6 +243,8 @@ const RecordUI = (() => {
     _showSpace();
     if (res.error) Toast.show(`Recorrido guardado con errores: ${res.error.message}`, 'error', 5000);
     else Toast.show(`Recorrido guardado: ${RouteLog.formatDuration(dur)}, ${RouteLog.formatBytes(res.bytes)}`, 'success', 3500);
+    // Grabación terminada: de vuelta al inicio, en vertical
+    leave();
   }
 
   // Si la app pasa a segundo plano el GPS puede frenarse: queda apuntado en el registro
