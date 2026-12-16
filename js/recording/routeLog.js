@@ -240,12 +240,19 @@ const RouteLog = (() => {
 
   /* Cajas sin código ni etiqueta que caen donde ya se encontraron cajas fijas (el salpicadero
      se mueve algo con los baches o cambia de tamaño y no siempre forma grupo por sí sola).
-     Devuelve los id de items que solapan (IoU ≥ iou, o ≥ 60 % de su área dentro) con alguna fija. */
-  function nearFixed(items, fijas, { iou = 0.3, dentro = 0.6, minArea = 2000 } = {}) {
+     Devuelve los id de items que solapan (IoU ≥ iou, o ≥ 60 % de su área dentro) con alguna fija,
+     o que tienen el centro en la franja del salpicadero (si se da H, la altura del fotograma). */
+  function nearFixed(items, fijas, { iou = 0.3, dentro = 0.6, minArea = 2000, H = 0 } = {}) {
     const fuera = [];
+    // Franja del salpicadero: desde la caja fija más alta de las que llegan al borde de abajo
+    // hasta abajo. Lo que tenga ahí su centro, sin etiqueta, también es del coche.
+    let franja = Infinity;
+    if (H) for (const f of fijas) if (f[1] + f[3] >= H * 0.95) franja = Math.min(franja, f[1]);
     for (const it of items) {
-      if (it.conCodigo || !it.bbox || it.bbox[2] * it.bbox[3] < minArea) continue;
+      if (it.conCodigo || !it.bbox) continue;
       const a = it.bbox;
+      if (a[1] + a[3] / 2 >= franja) { fuera.push(it.id); continue; }
+      if (a[2] * a[3] < minArea) continue;
       for (const f of fijas) {
         const x1 = Math.max(a[0], f[0]), y1 = Math.max(a[1], f[1]);
         const x2 = Math.min(a[0] + a[2], f[0] + f[2]), y2 = Math.min(a[1] + a[3], f[1] + f[3]);

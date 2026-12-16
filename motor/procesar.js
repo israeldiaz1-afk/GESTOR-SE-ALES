@@ -251,7 +251,7 @@ async function procesar(entrada, opts = {}) {
   // Y las que caen en el mismo sitio que esas (el salpicadero se mueve un poco con los baches)
   if (fijas.size) {
     const cajas = senales.filter(s => fijas.has(s.id)).map(s => s.bbox);
-    for (const id of RouteLog.nearFixed(senales.filter(s => !fijas.has(s.id)).map(s => ({ id: s.id, bbox: s.bbox, conCodigo: !!s.codigo || !!s.etiquetaModelo })), cajas)) fijas.add(id);
+    for (const id of RouteLog.nearFixed(senales.filter(s => !fijas.has(s.id)).map(s => ({ id: s.id, bbox: s.bbox, conCodigo: !!s.codigo || !!s.etiquetaModelo })), cajas, { H })) fijas.add(id);
   }
   const descartadasFijas = senales.filter(s => fijas.has(s.id)).map(s => ({ id: s.id, tVideo: s.tVideo, bbox: s.bbox, recorte: s.recorte }));
   if (fijas.size) { for (let i = senales.length - 1; i >= 0; i--) if (fijas.has(senales[i].id)) senales.splice(i, 1); log('info', `${fijas.size} cajas fijas en la imagen descartadas`); }

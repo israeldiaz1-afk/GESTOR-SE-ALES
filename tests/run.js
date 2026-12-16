@@ -505,6 +505,10 @@ test('nearFixed: caja sin etiqueta en la zona del salpicadero fuera; señal con 
     { id: 'c', bbox: [700, 900, 60, 60], conCodigo: false },      // lejos
   ];
   assert.strictEqual(JSON.stringify(RouteLog.nearFixed(items, fijas)), '["a"]');
+  // con la altura del fotograma: lo que cae en la franja del salpicadero, aunque no solape
+  const fijas4k = [[0, 3560, 300, 280], [800, 3526, 420, 314]];
+  const otros = [{ id: 'hueco', bbox: [552, 3624, 361, 216], conCodigo: false }, { id: 'senal', bbox: [900, 2000, 80, 80], conCodigo: false }];
+  assert.strictEqual(JSON.stringify(RouteLog.nearFixed(otros, fijas4k, { H: 3840 })), '["hueco"]');
 });
 test('tooWide e isDoubtful: salpicadero fuera; vista 3 veces sin etiqueta = dudosa', () => {
   assert.ok(RouteLog.tooWide([-1, 1439, 963, 481], 1080));
