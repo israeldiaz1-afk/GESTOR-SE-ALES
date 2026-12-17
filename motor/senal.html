@@ -158,12 +158,16 @@ $('foto').onerror = () => { if ($('foto').getAttribute('src')) { $('fotoTxt').hi
 
 // Campo de visión horizontal aproximado del A56 (grabando en horizontal / en vertical)
 const hfovDe = () => (res.video.ancho >= res.video.alto ? 68 : 42);
-// Dos líneas que abren el campo de visión desde el vehículo (lo que entra en el vídeo)
-function lineasCampo(rumbo, L, color) {
+// Cono de percepción del conductor, en grados a cada lado del eje de la marcha. Valor de referencia
+// aproximado (se cambia aquí o con ?cono=N en la dirección); no es una medida.
+const CONO_CONDUCTOR = Number(new URLSearchParams(location.search).get('cono')) || 10;
+// Dos líneas que abren un ángulo desde el vehículo: el campo de la cámara (lo que entra en el
+// vídeo) y el cono del conductor
+function lineasCampo(rumbo, L, color, mitad = hfovDe() / 2, discontinua = false) {
   if (rumbo == null) return '';
-  const h = hfovDe() / 2;
-  return [-h, h].map(o => { const d = (rumbo + o) * Math.PI / 180; return `<line x1="320" y1="320" x2="${320 + Math.sin(d) * L}" y2="${320 - Math.cos(d) * L}" stroke="${color}" stroke-width="2" stroke-opacity=".9"/>`; }).join('');
+  return [-mitad, mitad].map(o => { const d = (rumbo + o) * Math.PI / 180; return `<line x1="320" y1="320" x2="${320 + Math.sin(d) * L}" y2="${320 - Math.cos(d) * L}" stroke="${color}" stroke-width="2" stroke-opacity=".9"${discontinua ? ' stroke-dasharray="3 5"' : ''}/>`; }).join('');
 }
+const conoConductor = (rumbo, L, color) => lineasCampo(rumbo, L, color, CONO_CONDUCTOR, true);
 // ── Vista aérea: ortofoto PNOA del IGN (WMS público, sin clave) con el trayecto y la posición ──
 const R = 6378137;
 const merc = (lat, lon) => [R * lon * Math.PI / 180, R * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360))];
@@ -207,10 +211,10 @@ function pintarAerea() {
   box.innerHTML = `<div class="aerea"><img alt="Ortofoto PNOA" src="${wms}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'dim',style:'padding:12px',textContent:'No se ha podido cargar la ortofoto del IGN.'}))">
     <svg viewBox="0 0 ${PX} ${PX}"><defs><marker id="pt" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#fff"/></marker></defs>
       ${tramo ? `<polyline points="${tramo}" fill="none" stroke="#3ecf8e" stroke-width="3" stroke-opacity=".8"/>` : ''}
-      ${lineasCampo(rumbo, px(40), '#ffffff')}${vista}${flecha}<circle cx="320" cy="320" r="8" fill="#ff6b6b" stroke="#fff" stroke-width="3"/>
+      ${lineasCampo(rumbo, px(40), '#ffffff')}${conoConductor(rumbo, px(45), '#4dabf7')}${vista}${flecha}<circle cx="320" cy="320" r="8" fill="#ff6b6b" stroke="#fff" stroke-width="3"/>
       <line x1="${PX - 20 - px(20)}" y1="${PX - 20}" x2="${PX - 20}" y2="${PX - 20}" stroke="#fff" stroke-width="4"/><text x="${PX - 20 - px(10)}" y="${PX - 28}" fill="#fff" font-size="16" text-anchor="middle" style="paint-order:stroke" stroke="#000" stroke-width="3">20 m</text>
     </svg></div>
-    <div class="dim" style="margin-top:6px">Punto rojo: vehículo (GPS, aproximado). Verde: trayecto. Líneas blancas: campo de visión de la cámara (unos ${hfovDe()}°, parecido al de un conductor mirando al frente). Línea amarilla discontinua: dirección aproximada en la que se ve la señal. ${rumbo == null ? 'Sin rumbo (vehículo parado o poco GPS). ' : ''}<a href="${gmaps}" target="_blank" rel="noopener">Abrir en Google Maps</a></div>`;
+    <div class="dim" style="margin-top:6px">Punto rojo: vehículo (GPS, aproximado). Verde: trayecto. Líneas blancas: campo de la cámara (unos ${hfovDe()}°). Azul punteado: cono del conductor (±${CONO_CONDUCTOR}° del eje de la marcha, valor de referencia aproximado). Línea amarilla discontinua: dirección aproximada en la que se ve la señal. ${rumbo == null ? 'Sin rumbo (vehículo parado o poco GPS). ' : ''}<a href="${gmaps}" target="_blank" rel="noopener">Abrir en Google Maps</a></div>`;
 }
 
 // ── INCA urbano: plano del inventario municipal con el soporte que mejor encaja rodeado ──
@@ -246,7 +250,7 @@ function dibujarInca() {
     const d = j.vista * Math.PI / 180, L = px(40);
     svg += `<line x1="320" y1="320" x2="${320 + Math.sin(d) * L}" y2="${320 - Math.cos(d) * L}" stroke="#d48a00" stroke-width="3" stroke-dasharray="10 7"/>`;
   }
-  svg += lineasCampo(j.rumbo, px(40), '#555');
+  svg += lineasCampo(j.rumbo, px(40), '#555') + conoConductor(j.rumbo, px(45), '#1c7ed6');
   svg += `<circle cx="320" cy="320" r="7" fill="#ff6b6b" stroke="#fff" stroke-width="3"/>`;
   for (const [i, so] of j.soportes.entries()) {
     const [x, y] = xy(so.lat, so.lon), on = so.id === elegido;
