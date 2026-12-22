@@ -335,6 +335,8 @@ async function manejar(req, res) {
   if (p.length === 1 && (p[0] === 'senal' || p[0] === 'senal.html')) {
     return enviar(res, 200, fs.readFileSync(path.join(__dirname, 'senal.html')), TIPOS['.html']);
   }
+  // GET /salud  (sin clave: solo dice que el servidor responde; lo usa vigilante.js)
+  if (p.length === 1 && p[0] === 'salud') return enviar(res, 200, { ok: true });
   if (p[0] !== 'api') return enviar(res, 404, { error: 'no existe' });
   if (!autorizado(req, url)) return enviar(res, 401, { error: 'token incorrecto' });
 
@@ -362,8 +364,14 @@ async function manejar(req, res) {
   if (p.length === 3 && req.method === 'DELETE') {
     if (actual === id) return enviar(res, 409, { error: 'se está procesando' });
     const i = cola.indexOf(id); if (i >= 0) cola.splice(i, 1);
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.rmSync(path.join(RES, id), { recursive: true, force: true });
+    // Asíncrono y con reintentos: en el NAS un borrado puede tardar o fallar (ENOTEMPTY) y una
+    // llamada síncrona dejaba el servidor sin responder
+    try {
+      for (const d of [dir, path.join(RES, id)]) await fs.promises.rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    } catch (e) {
+      log('error al borrar', id, e.code || e.message);
+      return enviar(res, 500, { error: 'no se ha podido borrar del todo (' + (e.code || e.message) + '); vuelve a intentarlo' });
+    }
     log('borrado', id);
     return enviar(res, 200, { ok: true });
   }

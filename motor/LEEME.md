@@ -55,3 +55,10 @@ su plano el que mejor encaja con la dirección en la que se ve la señal y muest
 soporte y las señales que lleva (tipos internos de INCA). Se puede elegir otro soporte o marcar
 «No está en INCA»; la elección se guarda en la revisión (`inca`). `"inca": false` en config.json
 lo desactiva.
+
+## Vigilante
+
+`node vigilante.js [argumentos de servidor.js]` arranca el servidor y lo vigila: cada minuto
+pregunta a `/salud` y, si no contesta tres veces seguidas, lo cierra (con el recorrido que esté
+procesando, que vuelve a la cola) y lo arranca de nuevo. También lo rearranca si se cierra solo.
+La tarea programada del PC debe lanzar `vigilante.js` en lugar de `servidor.js`.
