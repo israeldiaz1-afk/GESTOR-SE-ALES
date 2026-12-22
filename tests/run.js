@@ -550,55 +550,19 @@ test('parseAppHash: #motor=<pc>&t=<clave> de la página del PC', () => {
 
 console.log('Calidad de imagen (motor)');
 const Calidad = require('../motor/calidad');
-// Imagen RGBA con rayas o cuadros de «paso» píxeles; barrido = media horizontal de n píxeles
-function imagenPrueba(W, H, paso, barrido = 1) {
-  const data = new Uint8ClampedArray(W * H * 4);
-  const v = (x, y) => ((Math.floor(x / paso) + Math.floor(y / paso)) % 2 ? 220 : 30);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    let s = 0; for (let k = 0; k < barrido; k++) s += v(x + k, y);
-    const i = (y * W + x) * 4; data[i] = data[i + 1] = data[i + 2] = s / barrido; data[i + 3] = 255;
-  }
-  return { data, width: W, height: H };
-}
-test('evaluar: grande y nítida vale; mediana se busca; pequeña o movida es insuficiente', () => {
+test('evaluar: grande y nítida vale; pequeña o movida es insuficiente, con su motivo', () => {
   const e = (lado, nitidez) => Calidad.evaluar({ lado, nitidez });
-  assert.deepStrictEqual([e(170, 2000).ok, e(170, 2000).insuficiente], [true, false]);
-  assert.deepStrictEqual([e(110, 2000).ok, e(110, 2000).insuficiente], [false, false]);
+  assert.strictEqual(e(170, 2000).insuficiente, false);
+  assert.strictEqual(e(80, 300).insuficiente, false);
   assert.deepStrictEqual(e(60, 2000).motivos, ['pequena']);
   assert.deepStrictEqual(e(147, 250).motivos, ['movida']);
-  assert.strictEqual(e(147, 250).ok, false);
-});
-test('detalle: el barrido horizontal baja la nota aunque los bordes horizontales sigan nítidos', () => {
-  const b = [0, 0, 160, 160];
-  const nitida = Calidad.medir(imagenPrueba(160, 160, 20), b), movida = Calidad.medir(imagenPrueba(160, 160, 20, 14), b);
-  assert.ok(movida.detalle < nitida.detalle * 0.5, `${movida.detalle} / ${nitida.detalle}`);
-  assert.ok(Calidad.nota(movida) < Calidad.nota(nitida));
-});
-test('nota: la misma señal más grande gana hasta el objetivo de tamaño', () => {
-  const g = Calidad.medir(imagenPrueba(140, 140, 20), [0, 0, 140, 140]), p = Calidad.medir(imagenPrueba(49, 49, 7), [0, 0, 49, 49]);
-  assert.ok(Calidad.nota(g) > 1.1 * Calidad.nota(p));
-});
-test('elegir: sigue la caja prevista y no salta a otra señal del poste ni a una de otro tamaño', () => {
-  const prev = [100, 100, 60, 60], misma = { bbox: [108, 96, 63, 63] }, vecina = { bbox: [100, 172, 60, 60] }, grande = { bbox: [90, 90, 110, 110] };
-  assert.strictEqual(Calidad.elegir([vecina, grande, misma], prev, true), misma);
-  assert.strictEqual(Calidad.elegir([vecina, grande], prev, true), null);
-});
-test('parecido: misma imagen algo desplazada sí; otra distinta no', () => {
-  const S = 24, a = Calidad.grisA(imagenPrueba(120, 120, 30), [0, 0, 100, 100], S), a2 = Calidad.grisA(imagenPrueba(120, 120, 30), [4, 3, 100, 100], S);
-  const c = Calidad.grisA(imagenPrueba(120, 120, 9), [0, 0, 100, 100], S);
-  assert.ok(Calidad.parecido(a, a2, S) > 0.8); assert.ok(Calidad.parecido(a, c, S) < 0.4);
+  assert.deepStrictEqual(e(30, 90).motivos, ['pequena', 'movida']);
 });
 test('cajaEnRecorte: quita el margen del 15 %, también junto al borde y con recorte reducido', () => {
   const cerca = (a, b) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 0.51, `${a} / ${b}`));
   cerca(Calidad.cajaEnRecorte([1000, 500, 100, 100], 3840, 2160, 130, 130), [15, 15, 100, 100]);
   cerca(Calidad.cajaEnRecorte([0, 500, 100, 100], 3840, 2160, 115, 130), [0, 15, 100, 100]);
   cerca(Calidad.cajaEnRecorte([1000, 500, 1000, 1000], 3840, 2160, 640, 640), [73.8, 73.8, 492.3, 492.3]);
-});
-test('zonaTramo: contiene la caja al principio y al final, par y dentro de la imagen', () => {
-  const b = [3500, 300, 150, 150], v = { x: 900, y: -400, k: 1 }, z = Calidad.zonaTramo(b, v, 0.5, 3840, 2160);
-  assert.ok(z.x >= 0 && z.y >= 0 && z.x + z.w <= 3840 && z.y + z.h <= 2160);
-  assert.ok([z.x, z.y, z.w, z.h].every(n => n % 2 === 0));
-  assert.ok(z.x <= 3500 && z.y <= 300 && z.y + z.h >= 450);
 });
 
 (async () => {

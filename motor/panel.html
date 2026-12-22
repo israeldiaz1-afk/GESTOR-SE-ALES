@@ -189,7 +189,7 @@ let rev = null, revId = null, revRes = null, filtro = 'todas', guardarT = null, 
 const NOMBRE_R = { ok: 'Correcta', no: 'No es señal', repe: 'Repetida', codigo: 'Código' };
 // Vista muy pocas veces y sin etiqueta del modelo (resultados antiguos no traen el campo: misma regla que RouteLog.isDoubtful)
 const esDudosa = s => !s.posibleLuz && (s.dudosa != null ? s.dudosa : (!s.etiquetaModelo && (s.vecesVista || 0) <= 3));
-const textoImagen = s => { const i = s.imagen || {}, m = i.motivos || []; return 'La señal sale ' + (m.map(x => ({ pequena: 'pequeña', movida: 'movida o emborronada' })[x] || x).join(' y ') || 'mal') + (i.buscada ? ' y no hay un fotograma mejor en el vídeo' : ''); };
+const textoImagen = s => { const i = s.imagen || {}, m = i.motivos || []; return 'La señal sale ' + (m.map(x => ({ pequena: 'pequeña', movida: 'movida o emborronada' })[x] || x).join(' y ') || 'mal'); };
 const codigoMotor = s => s.codigo ? s.codigo + (s.valor != null ? ' ' + s.valor : '') : '';
 function leerT(txt) {   // «1:30», «90» o «1.30» → segundos
   const m = String(txt).trim().match(/^(\d+)(?:[:.,'](\d{1,2}))?$/);
@@ -227,7 +227,7 @@ async function ver(id) {
     <div class="card"><b>Revisión</b> <span class="dim" id="guardado"></span>
       <div class="dim" id="resumenRev"></div>
       <div class="dim" style="margin-top:6px">Las marcadas «dudosa» se vieron muy pocas veces y el modelo no sabe qué son; las «¿luz?» parecen un semáforo o un piloto encendido. Suelen ser falsas, pero no siempre. En cada recorte marca <b>Correcta</b> (es una señal y el código está bien, o no tiene código pero es una señal), <b>No es señal</b> (farola, matrícula, reflejo…), <b>Repetida</b> (ya sale en otro recorte) o <b>Código</b> para escribir el código correcto del catálogo oficial. Si no sabes el código, pon «?». Se guarda solo.</div>
-      <div class="row filtros" style="margin-top:8px"><div><button class="sec" data-f="todas">Todas</button> <button class="sec" data-f="pendientes">Sin revisar</button> <button class="sec" data-f="dudosas">Dudosas (${r.senales.filter(esDudosa).length})</button> <button class="sec" data-f="insuficientes" title="Pequeñas o movidas, sin un fotograma mejor en el vídeo: para volver a grabarlas">Imagen insuficiente (${r.senales.filter(s => s.imagenInsuficiente).length})</button> <button class="sec" data-f="luces">¿Luz? (${r.senales.filter(s => s.posibleLuz).length})</button></div></div>
+      <div class="row filtros" style="margin-top:8px"><div><button class="sec" data-f="todas">Todas</button> <button class="sec" data-f="pendientes">Sin revisar</button> <button class="sec" data-f="dudosas">Dudosas (${r.senales.filter(esDudosa).length})</button> <button class="sec" data-f="insuficientes" title="Pequeñas o movidas: para volver a grabarlas">Imagen insuficiente (${r.senales.filter(s => s.imagenInsuficiente).length})</button> <button class="sec" data-f="luces">¿Luz? (${r.senales.filter(s => s.posibleLuz).length})</button></div></div>
     </div>
     <datalist id="codigos">${catalogoCodigos.map(c => `<option value="${esc(c.codigo)}">${esc(c.etiqueta)}</option>`).join('')}</datalist>
     <div class="grid" id="sigs">${r.senales.map(s => `<div class="sig" data-id="${esc(s.id)}"><a href="${ficha(s)}" target="_blank" rel="noopener" title="Abrir la ficha de la señal en otra pestaña"><img loading="lazy" src="${img(s)}" alt=""></a>

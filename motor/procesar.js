@@ -26,8 +26,28 @@ function args(argv) {
   return o;
 }
 
-const { FFMPEG, localizar, fuente, sondear, desfaseRejilla, lectorFotogramas } = require('./video');
+const { FFMPEG, localizar, fuente, sondear, desfaseRejilla } = require('./video');
 const Calidad = require('./calidad');
+
+// Lee fotogramas RGBA de tamaño fijo de la salida de ffmpeg, uno a uno y con contrapresión
+function lectorFotogramas(stream, size) {
+  let bufs = [], len = 0, ended = false, waiter = null, error = null;
+  stream.on('data', d => { bufs.push(d); len += d.length; if (len >= size * 2) stream.pause(); if (waiter) { const w = waiter; waiter = null; w(); } });
+  stream.on('end', () => { ended = true; if (waiter) { const w = waiter; waiter = null; w(); } });
+  stream.on('error', e => { error = e; if (waiter) { const w = waiter; waiter = null; w(); } });
+  return async function siguiente() {
+    while (len < size && !ended && !error) { stream.resume(); await new Promise(r => { waiter = r; }); }
+    if (error) throw error;
+    if (len < size) return null;
+    const all = bufs.length === 1 ? bufs[0] : Buffer.concat(bufs, len);
+    const frame = all.subarray(0, size);
+    const rest = all.subarray(size);
+    const copy = Buffer.from(frame);   // el resto puede reutilizar memoria
+    bufs = rest.length ? [Buffer.from(rest)] : []; len = rest.length;
+    if (len < size * 2) stream.resume();
+    return copy;
+  };
+}
 
 const fmt = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
@@ -219,30 +239,22 @@ async function procesar(entrada, opts = {}) {
     } else log('info', 'recorrido en varios archivos: sin repaso de fotogramas');
   }
   for (const s of senales) delete s._ref;
-  // Filtro de calidad: la que sale pequeña o movida se busca fotograma a fotograma en todo el tramo
-  // en que se ve; si ninguno vale, se queda marcada como «imagen insuficiente» (no se quita)
-  let calidad = null;
-  if (opts.calidad !== false) {
-    const c0 = Date.now();
-    calidad = await Calidad.filtrar(senales, { src, W, H, dur, fps, env, SignTracker, FastDetector: env.get('FastDetector'), RouteLog, gps, salida, log,
-      buscar: opts.refinar !== false && rec.videos.length === 1 });
-    calidad.segundos = Math.round((Date.now() - c0) / 1000);
-    console.log(`Filtro de calidad: ${calidad.buscadas} buscadas, ${calidad.mejoradas} con mejor imagen, ${calidad.insuficientes} con imagen insuficiente (${fmt(calidad.segundos)})`);
-  }
   // El repaso puede agrandar una caja del salpicadero: se vuelve a mirar la anchura
   for (let i = senales.length - 1; i >= 0; i--) {
     const s = senales[i];
     if (!s.codigo && RouteLog.tooWide(s.bbox, W)) { descartadasFijas.push({ id: s.id, tVideo: s.tVideo, bbox: s.bbox, recorte: s.recorte }); senales.splice(i, 1); }
   }
+  // Las que salen pequeñas o movidas se marcan como «imagen insuficiente», para volver a grabarlas
+  const calidad = await Calidad.marcar(senales, { W, H, salida, log });
+  const insuficientes = calidad.insuficientes;
   const dudosas = senales.filter(s => s.dudosa).length;
-  const insuficientes = senales.filter(s => s.imagenInsuficiente).length;
   const resultado = {
     version: 1, motor: 'pc', appVersion: APP_CONFIG && APP_CONFIG.version, recorrido: rec.id,
     procesado: new Date().toISOString(), tiempoReal: true,
     nota: 'gps = posición aproximada del vehículo en el mejor fotograma, no de la señal',
     video: { archivos: rec.videos.map(v => path.basename(v)), ancho: W, alto: H, duracion: dur },
     stats: { analisis: an.samples, pasoS: paso, msPorAnalisis: Math.round(an.msPerSample()), analisisS: Math.round(analisisS),
-             identificacionS: Math.round(fin.stats.idS), posiblesLuces: senales.filter(s => s.posibleLuz).length, fijasDescartadas: descartadasFijas.length, dudosas, recortesMejorados: refinadas, repasoS: refinarS, calidad: calidad || undefined, senales: senales.length,
+             identificacionS: Math.round(fin.stats.idS), posiblesLuces: senales.filter(s => s.posibleLuz).length, fijasDescartadas: descartadasFijas.length, dudosas, recortesMejorados: refinadas, repasoS: refinarS, calidad, senales: senales.length,
              hilos: env.threads, teselas: an.tiles.length, teselaFina: fina || null, votos },
     senales,
     descartadasFijas,
@@ -255,9 +267,8 @@ async function procesar(entrada, opts = {}) {
 
 if (require.main === module) {
   const a = args(process.argv.slice(2));
-  if (!a._[0]) { console.log('Uso: node procesar.js <vídeo o carpeta del recorrido> [--salida carpeta] [--paso 0.125] [--fina 540] [--votos 3] [--hilos N] [--sin-repaso] [--sin-calidad]'); process.exit(1); }
+  if (!a._[0]) { console.log('Uso: node procesar.js <vídeo o carpeta del recorrido> [--salida carpeta] [--paso 0.125] [--fina 540] [--votos 3] [--hilos N] [--sin-repaso]'); process.exit(1); }
   if (a['sin-repaso']) a.refinar = false;
-  if (a['sin-calidad']) a.calidad = false;
   procesar(a._[0], a).catch(e => { console.error('Error:', e.message); process.exit(1); });
 }
 
