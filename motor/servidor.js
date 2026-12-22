@@ -335,8 +335,12 @@ async function manejar(req, res) {
   if (p.length === 1 && (p[0] === 'senal' || p[0] === 'senal.html')) {
     return enviar(res, 200, fs.readFileSync(path.join(__dirname, 'senal.html')), TIPOS['.html']);
   }
-  // GET /salud  (sin clave: solo dice que el servidor responde; lo usa vigilante.js)
-  if (p.length === 1 && p[0] === 'salud') return enviar(res, 200, { ok: true });
+  // GET /salud  (sin clave; lo usa vigilante.js): responde si el servidor atiende y la carpeta de
+  // datos del NAS contesta en menos de 15 s (si el NAS se atasca, 503 y el vigilante lo reinicia)
+  if (p.length === 1 && p[0] === 'salud') {
+    const ok = await Promise.race([fs.promises.readdir(REC).then(() => true, () => false), new Promise(r => setTimeout(() => r(false), 15000))]);
+    return ok ? enviar(res, 200, { ok: true }) : enviar(res, 503, { ok: false, error: 'la carpeta de datos no responde' });
+  }
   if (p[0] !== 'api') return enviar(res, 404, { error: 'no existe' });
   if (!autorizado(req, url)) return enviar(res, 401, { error: 'token incorrecto' });
 
