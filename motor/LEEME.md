@@ -41,6 +41,7 @@ parecen una señal: semáforos, ruedas, pilotos, cielo… Quedan en resultados.j
 y en el grupo «Apartadas» del panel; al marcar una como «Correcta» vuelve a la lista. Las que tienen
 etiqueta del modelo no se apartan nunca. En recorridos que no había visto apartó 190 de 290 falsas y
 8 de 445 señales (22/12/2026). `--sin-filtro` lo desactiva; si los modelos no cargan, no aparta ninguna.
+`node aplicar-filtro.js <datos> <id>…` lo pasa a recorridos ya procesados, sin reprocesar el vídeo.
 Pesos preentrenados de timm (Apache 2.0). Se entrena fuera del PC.
 
 ## Servidor (subir desde el móvil u otro PC)
