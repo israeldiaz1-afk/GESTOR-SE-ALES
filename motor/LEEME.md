@@ -28,6 +28,18 @@ Deja en `<recorrido>_resultado/` un `resultados.json` (una entrada por señal: c
 identificó, confianza, segundo del vídeo, caja, posición aproximada del vehículo) y los
 recortes en `recortes/`. La posición es la del vehículo en el mejor fotograma, no la de la señal.
 
+## Filtro de calidad de imagen
+
+Después del análisis se mide cada recorte: lado de la señal (raíz de ancho × alto, en píxeles del
+vídeo) y nitidez. Si no llega a 140 px o sale movida, `calidad.js` la sigue en el vídeo fotograma a
+fotograma, hasta 3 s hacia delante y hacia atrás, y cambia el recorte si encuentra uno claramente
+mejor. Las que aun así no llegan a 80 px o siguen movidas quedan con `imagenInsuficiente: true`
+(filtro «Imagen insuficiente» del panel); no se quita ninguna. `--sin-calidad` lo desactiva. No
+busca en recorridos partidos en varios archivos.
+
+`probar-calidad.js` prueba el filtro con un recorrido ya procesado sin tocar sus resultados: guarda
+aparte el recorte de antes y el de después de cada señal.
+
 ## Servidor (subir desde el móvil u otro PC)
 
     node servidor.js [--datos \\synologyNAS\API\RoadSign] [--puerto 8787]

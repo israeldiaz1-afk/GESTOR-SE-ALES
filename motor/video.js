@@ -79,4 +79,24 @@ function fotograma(src, t, bbox, destino, { W, H, ventana = 0.125 } = {}) {
   });
 }
 
-module.exports = { FFMPEG, FFPROBE, localizar, fuente, sondear, fotograma, desfaseRejilla };
+// Lee fotogramas RGBA de tamaño fijo de la salida de ffmpeg, uno a uno y con contrapresión
+function lectorFotogramas(stream, size) {
+  let bufs = [], len = 0, ended = false, waiter = null, error = null;
+  stream.on('data', d => { bufs.push(d); len += d.length; if (len >= size * 2) stream.pause(); if (waiter) { const w = waiter; waiter = null; w(); } });
+  stream.on('end', () => { ended = true; if (waiter) { const w = waiter; waiter = null; w(); } });
+  stream.on('error', e => { error = e; if (waiter) { const w = waiter; waiter = null; w(); } });
+  return async function siguiente() {
+    while (len < size && !ended && !error) { stream.resume(); await new Promise(r => { waiter = r; }); }
+    if (error) throw error;
+    if (len < size) return null;
+    const all = bufs.length === 1 ? bufs[0] : Buffer.concat(bufs, len);
+    const frame = all.subarray(0, size);
+    const rest = all.subarray(size);
+    const copy = Buffer.from(frame);   // el resto puede reutilizar memoria
+    bufs = rest.length ? [Buffer.from(rest)] : []; len = rest.length;
+    if (len < size * 2) stream.resume();
+    return copy;
+  };
+}
+
+module.exports = { FFMPEG, FFPROBE, localizar, fuente, sondear, fotograma, desfaseRejilla, lectorFotogramas };
