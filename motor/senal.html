@@ -130,7 +130,7 @@ async function cargar() {
 function pintar() {
   const i = res.senales.indexOf(s), n = res.senales.length;
   document.title = `Señal ${i + 1} de ${n} · ${rid}`;
-  $('titulo').innerHTML = `Señal ${i + 1} de ${n}${s.dudosa ? '<span class="marca">dudosa</span>' : ''}${s.posibleLuz ? '<span class="marca">¿luz?</span>' : ''}${s.imagenInsuficiente ? '<span class="marca">imagen insuficiente</span>' : ''}`;
+  $('titulo').innerHTML = `Señal ${i + 1} de ${n}${s.dudosa ? '<span class="marca">dudosa</span>' : ''}${s.posibleLuz ? '<span class="marca">¿luz?</span>' : ''}${s.imagenInsuficiente ? '<span class="marca">imagen insuficiente</span>' : ''}${s.apartada ? '<span class="marca">apartada</span>' : ''}`;
   $('sub').textContent = `${rid} · ${fmtT(s.tVideo)} del vídeo`;
   $('ant').disabled = i <= 0; $('sig').disabled = i >= n - 1;
   $('recorte').src = url(rid, 'resultado/' + s.recorte);

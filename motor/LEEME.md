@@ -34,6 +34,15 @@ Al terminar se mide cada recorte: lado de la señal (raíz de ancho × alto, en 
 nitidez. Las que no llegan a 80 px o salen movidas quedan con `imagenInsuficiente: true` (filtro
 «Imagen insuficiente» del panel), para volver a grabarlas. No se quita ninguna.
 
+## Filtro de falsas detecciones
+
+Después, un segundo filtro (`filtro.js`, modelos en `modelos/`) mira cada recorte y aparta los que no
+parecen una señal: semáforos, ruedas, pilotos, cielo… Quedan en resultados.json con `apartada: true`
+y en el grupo «Apartadas» del panel; al marcar una como «Correcta» vuelve a la lista. Las que tienen
+etiqueta del modelo no se apartan nunca. En recorridos que no había visto apartó 190 de 290 falsas y
+8 de 445 señales (22/12/2026). `--sin-filtro` lo desactiva; si los modelos no cargan, no aparta ninguna.
+Pesos preentrenados de timm (Apache 2.0). Se entrena fuera del PC.
+
 ## Servidor (subir desde el móvil u otro PC)
 
     node servidor.js [--datos \\synologyNAS\API\RoadSign] [--puerto 8787]

@@ -166,7 +166,7 @@ async function refrescar() {
     const bytes = r.archivos.reduce((a, f) => a + f.bytes, 0);
     let extra = '';
     if (r.estado === 'procesando') extra = `<div class="bar"><i style="width:${(100 * (r.progreso || 0)).toFixed(1)}%"></i></div><div class="dim">${Math.round(100 * (r.progreso || 0))} % · ${r.posibles ?? 0} posibles señales${r.quedanS != null ? ' · quedan unos ' + fmtT(r.quedanS) : ''}</div>`;
-    if (r.estado === 'procesado' && r.resumen) extra = `<div class="dim">${r.resumen.senales} señales (${r.resumen.conCodigo} con código${r.resumen.dudosas ? ', ' + r.resumen.dudosas + ' dudosas' : ''}${r.resumen.insuficientes ? ', ' + r.resumen.insuficientes + ' con imagen insuficiente' : ''}, ${r.resumen.luces ? r.resumen.luces + ' posibles luces, ' : ''}${r.resumen.fijas || 0} cajas fijas descartadas)${r.revision ? ` · revisadas ${r.revision.revisadas} de ${r.resumen.senales}${r.revision.faltan ? ', ' + r.revision.faltan + ' que faltan' : ''}` : ' · sin revisar'}</div>`;
+    if (r.estado === 'procesado' && r.resumen) extra = `<div class="dim">${r.resumen.senales} señales (${r.resumen.conCodigo} con código${r.resumen.dudosas ? ', ' + r.resumen.dudosas + ' dudosas' : ''}${r.resumen.insuficientes ? ', ' + r.resumen.insuficientes + ' con imagen insuficiente' : ''}${r.resumen.apartadas ? ', ' + r.resumen.apartadas + ' apartadas por el filtro' : ''}, ${r.resumen.luces ? r.resumen.luces + ' posibles luces, ' : ''}${r.resumen.fijas || 0} cajas fijas descartadas)${r.revision ? ` · revisadas ${r.revision.revisadas} de ${r.resumen.senales}${r.revision.faltan ? ', ' + r.revision.faltan + ' que faltan' : ''}` : ' · sin revisar'}</div>`;
     if (r.estado === 'error') extra = `<div class="dim" style="color:var(--err)">${esc(r.error)}</div>`;
     return `<div class="card"><div class="row"><div><b>${esc(r.id)}</b> <span class="st ${esc(r.estado.replace(' ', '-'))}">${esc(r.estado)}</span>
       <div class="dim">${v.length ? '' : 'sin vídeo · '}${fmtB(bytes)}${r.archivos.some(a => /json$/i.test(a.nombre)) ? ' · con GPS' : ' · sin GPS'}</div></div>
@@ -189,6 +189,8 @@ let rev = null, revId = null, revRes = null, filtro = 'todas', guardarT = null, 
 const NOMBRE_R = { ok: 'Correcta', no: 'No es señal', repe: 'Repetida', codigo: 'Código' };
 // Vista muy pocas veces y sin etiqueta del modelo (resultados antiguos no traen el campo: misma regla que RouteLog.isDoubtful)
 const esDudosa = s => !s.posibleLuz && (s.dudosa != null ? s.dudosa : (!s.etiquetaModelo && (s.vecesVista || 0) <= 3));
+// Apartada por el segundo filtro (no parece una señal). Marcarla como señal la devuelve a la lista
+const esApartada = s => !!s.apartada && !(rev.senales[s.id] && rev.senales[s.id].r !== 'no');
 const textoImagen = s => { const i = s.imagen || {}, m = i.motivos || []; return 'La señal sale ' + (m.map(x => ({ pequena: 'pequeña', movida: 'movida o emborronada' })[x] || x).join(' y ') || 'mal'); };
 const codigoMotor = s => s.codigo ? s.codigo + (s.valor != null ? ' ' + s.valor : '') : '';
 function leerT(txt) {   // «1:30», «90» o «1.30» → segundos
@@ -226,12 +228,12 @@ async function ver(id) {
     ${aviso}
     <div class="card"><b>Revisión</b> <span class="dim" id="guardado"></span>
       <div class="dim" id="resumenRev"></div>
-      <div class="dim" style="margin-top:6px">Las marcadas «dudosa» se vieron muy pocas veces y el modelo no sabe qué son; las «¿luz?» parecen un semáforo o un piloto encendido. Suelen ser falsas, pero no siempre. En cada recorte marca <b>Correcta</b> (es una señal y el código está bien, o no tiene código pero es una señal), <b>No es señal</b> (farola, matrícula, reflejo…), <b>Repetida</b> (ya sale en otro recorte) o <b>Código</b> para escribir el código correcto del catálogo oficial. Si no sabes el código, pon «?». Se guarda solo.</div>
-      <div class="row filtros" style="margin-top:8px"><div><button class="sec" data-f="todas">Todas</button> <button class="sec" data-f="pendientes">Sin revisar</button> <button class="sec" data-f="dudosas">Dudosas (${r.senales.filter(esDudosa).length})</button> <button class="sec" data-f="insuficientes" title="Pequeñas o movidas: para volver a grabarlas">Imagen insuficiente (${r.senales.filter(s => s.imagenInsuficiente).length})</button> <button class="sec" data-f="luces">¿Luz? (${r.senales.filter(s => s.posibleLuz).length})</button></div></div>
+      <div class="dim" style="margin-top:6px">Las marcadas «dudosa» se vieron muy pocas veces y el modelo no sabe qué son; las «¿luz?» parecen un semáforo o un piloto encendido. Suelen ser falsas, pero no siempre. En cada recorte marca <b>Correcta</b> (es una señal y el código está bien, o no tiene código pero es una señal), <b>No es señal</b> (farola, matrícula, reflejo…), <b>Repetida</b> (ya sale en otro recorte) o <b>Código</b> para escribir el código correcto del catálogo oficial. Si no sabes el código, pon «?». Se guarda solo.${r.senales.some(s => s.apartada) ? ' En <b>Apartadas</b> están las que el filtro cree que no son señales: no hace falta revisarlas, pero si ves una buena márcala <b>Correcta</b> y vuelve a la lista.' : ''}</div>
+      <div class="row filtros" style="margin-top:8px"><div><button class="sec" data-f="todas">Todas</button> <button class="sec" data-f="pendientes">Sin revisar</button> <button class="sec" data-f="dudosas">Dudosas (${r.senales.filter(esDudosa).length})</button> <button class="sec" data-f="insuficientes" title="Pequeñas o movidas: para volver a grabarlas">Imagen insuficiente (${r.senales.filter(s => s.imagenInsuficiente).length})</button> <button class="sec" data-f="luces">¿Luz? (${r.senales.filter(s => s.posibleLuz).length})</button> <button class="sec" data-f="apartadas" title="No parecen una señal: el filtro las ha apartado">Apartadas (<span id="nApartadas"></span>)</button></div></div>
     </div>
     <datalist id="codigos">${catalogoCodigos.map(c => `<option value="${esc(c.codigo)}">${esc(c.etiqueta)}</option>`).join('')}</datalist>
     <div class="grid" id="sigs">${r.senales.map(s => `<div class="sig" data-id="${esc(s.id)}"><a href="${ficha(s)}" target="_blank" rel="noopener" title="Abrir la ficha de la señal en otra pestaña"><img loading="lazy" src="${img(s)}" alt=""></a>
-      <b>${s.codigo ? esc(codigoMotor(s)) : 'Sin código'}${esDudosa(s) ? '<span class="dudosa" title="Vista muy pocas veces y sin etiqueta del modelo: revísala primero">dudosa</span>' : ''}${s.posibleLuz ? '<span class="dudosa" title="Parece una luz encendida (semáforo, piloto); a veces es una señal al sol">¿luz?</span>' : ''}${s.imagenInsuficiente ? `<span class="dudosa" title="${esc(textoImagen(s))}">imagen insuficiente</span>` : ''}</b>
+      <b>${s.codigo ? esc(codigoMotor(s)) : 'Sin código'}${esDudosa(s) ? '<span class="dudosa" title="Vista muy pocas veces y sin etiqueta del modelo: revísala primero">dudosa</span>' : ''}${s.posibleLuz ? '<span class="dudosa" title="Parece una luz encendida (semáforo, piloto); a veces es una señal al sol">¿luz?</span>' : ''}${s.imagenInsuficiente ? `<span class="dudosa" title="${esc(textoImagen(s))}">imagen insuficiente</span>` : ''}${s.apartada ? '<span class="dudosa" title="El filtro cree que no es una señal">apartada</span>' : ''}</b>
       <div class="dim">${esc(s.etiqueta || (s.etiquetaModelo ? '¿' + s.etiquetaModelo + '?' : ''))}${s.confianzaId != null ? ' · ' + Math.round(s.confianzaId * 100) + ' %' : ''}</div>
       <div class="dim">${fmtT(s.tVideo)} · <a class="ficha" href="${ficha(s)}" target="_blank" rel="noopener">ficha</a>${s.gps ? ` · <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${s.gps.lat}&mlon=${s.gps.lng}#map=19/${s.gps.lat}/${s.gps.lng}">mapa</a>` : ''}</div>
       <div class="rev">${Object.keys(NOMBRE_R).map(k => `<button data-r="${k}" title="${NOMBRE_R[k]}">${{ ok: '✓', no: '✗', repe: 'Repe', codigo: 'Código' }[k]}</button>`).join('')}</div>
@@ -292,6 +294,9 @@ function pintarSig(el) {
   el.hidden = oculta(el);
 }
 function oculta(el) {
+  const ap = esApartada(revRes.senales.find(x => String(x.id) === el.dataset.id) || {});
+  if (filtro === 'apartadas') return !ap;
+  if (ap) return true;   // las apartadas solo salen en su grupo
   if (filtro === 'pendientes') return !!rev.senales[el.dataset.id];
   if (filtro === 'luces') { const s = revRes.senales.find(x => String(x.id) === el.dataset.id); return !(s && s.posibleLuz); }
   if (filtro === 'insuficientes') { const s = revRes.senales.find(x => String(x.id) === el.dataset.id); return !(s && s.imagenInsuficiente); }
@@ -306,9 +311,11 @@ function pintarFaltan() {
   $('fLista').innerHTML = rev.faltan.map((f, i) => `<li>${fmtT(f.t)} · <b>${esc(f.codigo)}</b>${f.nota ? ' · ' + esc(f.nota) : ''} <button class="del" data-i="${i}" style="padding:2px 8px">quitar</button></li>`).join('') || '<li class="dim">Ninguna anotada.</li>';
 }
 function pintarResumen() {
-  const n = revRes.senales.length, vals = Object.values(rev.senales);
+  const ap = revRes.senales.filter(esApartada), n = revRes.senales.length - ap.length;
+  const fuera = new Set(ap.map(s => String(s.id))), vals = Object.entries(rev.senales).filter(([k]) => !fuera.has(k)).map(([, v]) => v);
+  $('nApartadas').textContent = ap.length;
   const c = k => vals.filter(v => v.r === k).length;
-  $('resumenRev').textContent = `Revisadas ${vals.length} de ${n} · ${c('ok')} correctas · ${c('no')} no son señal · ${c('repe')} repetidas · ${c('codigo')} con código corregido · ${rev.faltan.length} que faltan`;
+  $('resumenRev').textContent = `Revisadas ${vals.length} de ${n} · ${c('ok')} correctas · ${c('no')} no son señal · ${c('repe')} repetidas · ${c('codigo')} con código corregido · ${rev.faltan.length} que faltan${ap.length ? ` · ${ap.length} apartadas` : ''}`;
 }
 // Se guarda cada cambio por separado (una señal o la lista de las que faltan), para no pisar lo
 // que se marque a la vez en la ficha de una señal abierta en otra pestaña

@@ -565,6 +565,32 @@ test('cajaEnRecorte: quita el margen del 15 %, también junto al borde y con rec
   cerca(Calidad.cajaEnRecorte([1000, 500, 1000, 1000], 3840, 2160, 640, 640), [73.8, 73.8, 492.3, 492.3]);
 });
 
+console.log('Filtro de falsas detecciones (motor)');
+const Filtro = require('../motor/filtro');
+const filtroCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '../motor/modelos/filtro.json'), 'utf8'));
+test('seAparta: solo por debajo del umbral y nunca si el motor le puso etiqueta o código', () => {
+  assert.strictEqual(Filtro.seAparta(0.1, {}, 0.3), true);
+  assert.strictEqual(Filtro.seAparta(0.3, {}, 0.3), false);
+  assert.strictEqual(Filtro.seAparta(0.1, { etiquetaModelo: 'prio_give_way' }, 0.3), false);
+  assert.strictEqual(Filtro.seAparta(0.1, { codigo: 'R-1' }, 0.3), false);
+});
+test('reducir: un color liso no cambia y conserva el tamaño pedido', () => {
+  const d = new Uint8Array(50 * 30 * 4).fill(77), o = Filtro.reducir(d, 50, 30, 20, 12);
+  assert.strictEqual(o.length, 20 * 12 * 3);
+  assert.ok(o.every(v => v === 77));
+});
+test('entrada: la segunda imagen es el espejo de la primera', () => {
+  const d = new Uint8Array(4 * 4 * 4).map((_, i) => i * 4), t = Filtro.entrada(d, 4, 4), P = 224 * 224;
+  assert.strictEqual(t.length, 6 * P);
+  assert.strictEqual(t[100 * 224 + 10], t[3 * P + 100 * 224 + 213]);
+});
+test('filtro.json: los pesos cuadran con las redes y los datos', () => {
+  const m = Filtro.datos({ bbox: [0, 0, 100, 50], vecesVista: 3, calidad: 0.5 });
+  assert.strictEqual(m.length, filtroCfg.meta.length);
+  assert.ok(filtroCfg.umbral > 0 && filtroCfg.umbral < 1);
+  for (const r of filtroCfg.redes) assert.strictEqual(r.pesos.length, 1280 + m.length);
+});
+
 (async () => {
   console.log('Detector (vídeo)');
   for (const [name, fn] of asyncTests) {

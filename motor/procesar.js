@@ -28,6 +28,7 @@ function args(argv) {
 
 const { FFMPEG, localizar, fuente, sondear, desfaseRejilla } = require('./video');
 const Calidad = require('./calidad');
+const Filtro = require('./filtro');
 
 // Lee fotogramas RGBA de tamaño fijo de la salida de ffmpeg, uno a uno y con contrapresión
 function lectorFotogramas(stream, size) {
@@ -247,6 +248,11 @@ async function procesar(entrada, opts = {}) {
   // Las que salen pequeñas o movidas se marcan como «imagen insuficiente», para volver a grabarlas
   const calidad = await Calidad.marcar(senales, { W, H, salida, log });
   const insuficientes = calidad.insuficientes;
+  // Segundo filtro: las que no parecen una señal se apartan en su propio grupo, sin borrarlas
+  const f0 = Date.now();
+  const filtro = opts.filtro === false ? { apartadas: 0, desactivado: true } : await Filtro.marcar(senales, { salida, hilos: env.threads, log });
+  filtro.s = Math.round((Date.now() - f0) / 1000);
+  const apartadas = filtro.apartadas;
   const dudosas = senales.filter(s => s.dudosa).length;
   const resultado = {
     version: 1, motor: 'pc', appVersion: APP_CONFIG && APP_CONFIG.version, recorrido: rec.id,
@@ -254,21 +260,22 @@ async function procesar(entrada, opts = {}) {
     nota: 'gps = posición aproximada del vehículo en el mejor fotograma, no de la señal',
     video: { archivos: rec.videos.map(v => path.basename(v)), ancho: W, alto: H, duracion: dur },
     stats: { analisis: an.samples, pasoS: paso, msPorAnalisis: Math.round(an.msPerSample()), analisisS: Math.round(analisisS),
-             identificacionS: Math.round(fin.stats.idS), posiblesLuces: senales.filter(s => s.posibleLuz).length, fijasDescartadas: descartadasFijas.length, dudosas, recortesMejorados: refinadas, repasoS: refinarS, calidad, senales: senales.length,
+             identificacionS: Math.round(fin.stats.idS), posiblesLuces: senales.filter(s => s.posibleLuz).length, fijasDescartadas: descartadasFijas.length, dudosas, recortesMejorados: refinadas, repasoS: refinarS, calidad, filtro, senales: senales.length,
              hilos: env.threads, teselas: an.tiles.length, teselaFina: fina || null, votos },
     senales,
     descartadasFijas,
   };
   fs.writeFileSync(path.join(salida, 'resultados.json'), JSON.stringify(resultado, null, 1));
-  if (opts.json) console.log(JSON.stringify({ fin: true, senales: senales.length, conCodigo: senales.filter(s => s.identificada).length, luces: senales.filter(s => s.posibleLuz).length, fijas: descartadasFijas.length, dudosas, insuficientes }));
-  console.log(`Hecho en ${fmt((Date.now() - t0) / 1000)}: ${senales.length} señales (${senales.filter(s => s.posibleLuz).length} posibles luces marcadas), ${senales.filter(s => s.identificada).length} con código. Resultado en ${salida}`);
+  if (opts.json) console.log(JSON.stringify({ fin: true, senales: senales.length, conCodigo: senales.filter(s => s.identificada).length, luces: senales.filter(s => s.posibleLuz).length, fijas: descartadasFijas.length, dudosas, insuficientes, apartadas }));
+  console.log(`Hecho en ${fmt((Date.now() - t0) / 1000)}: ${senales.length} señales (${senales.filter(s => s.posibleLuz).length} posibles luces marcadas), ${senales.filter(s => s.identificada).length} con código, ${apartadas} apartadas por no parecer señal. Resultado en ${salida}`);
   return resultado;
 }
 
 if (require.main === module) {
   const a = args(process.argv.slice(2));
-  if (!a._[0]) { console.log('Uso: node procesar.js <vídeo o carpeta del recorrido> [--salida carpeta] [--paso 0.125] [--fina 540] [--votos 3] [--hilos N] [--sin-repaso]'); process.exit(1); }
+  if (!a._[0]) { console.log('Uso: node procesar.js <vídeo o carpeta del recorrido> [--salida carpeta] [--paso 0.125] [--fina 540] [--votos 3] [--hilos N] [--sin-repaso] [--sin-filtro]'); process.exit(1); }
   if (a['sin-repaso']) a.refinar = false;
+  if (a['sin-filtro']) a.filtro = false;
   procesar(a._[0], a).catch(e => { console.error('Error:', e.message); process.exit(1); });
 }
 
